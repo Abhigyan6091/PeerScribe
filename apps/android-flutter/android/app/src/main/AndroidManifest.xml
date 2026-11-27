@@ -1,37 +1,53 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Local P2P Wi-Fi / Mesh Networking -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- LAN sync (Wi-Fi / hotspot). PeerScribe makes no internet requests. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- Physical Bluetooth Low Energy (BLE) Mesh & P2P Discovery -->
-    <uses-permission android:name="android.permission.BLUETOOTH" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <!-- BLE discovery. Legacy permissions only up to Android 11 (PS-014). -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
-    <!-- Wi-Fi Direct (P2P) & Local Network Synchronization -->
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
-
-    <!-- Ephemeral Location Sighting (Prompted in Field/Emergency Mode only) -->
+    <!-- Casualty location (requested when the user records a location; BLE scan on Android <= 11). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
 
-    <!-- Voice Intake (Prompted only when responder presses mic intake) -->
+    <!-- Speech-to-text for observations (requested when the user taps the microphone). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-    <!-- Tactical Camera & Clinical Wound Imagery Capture -->
+    <!-- Wound photos (requested when the user takes a photo). -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
+    <!-- Foreground service that keeps peer sync running while FIELD/EMERGENCY mode is active. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
+    <!-- Cleartext HTTP is required to reach peers by LAN IP; every clinical bundle is AES-256-GCM
+         encrypted under a per-session key, and the app makes no internet connections. -->
     <application
         android:label="PeerScribe"
         android:name="${applicationName}"
         android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
@@ -50,6 +66,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service
+            android:name=".MeshForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

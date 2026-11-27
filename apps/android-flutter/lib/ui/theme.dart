@@ -14,6 +14,7 @@ class TacticalTheme {
   static const Color triageGreen = Color(0xFF10B981);
   static const Color triageBlack = Color(0xFF4B5563);
   static const Color triageUnassessed = Color(0xFF64748B);
+  static const Color triageConflict = Color(0xFFD946EF);
 
   static const Color textPrimary = Color(0xFFF8FAFC);
   static const Color textSecondary = Color(0xFF94A3B8);
@@ -30,7 +31,7 @@ class TacticalTheme {
         surface: surface,
         error: triageRed,
       ),
-      cardTheme: const CardTheme(
+      cardTheme: const CardThemeData(
         color: surface,
         elevation: 0,
         shape: RoundedRectangleBorder(
@@ -62,6 +63,8 @@ class TacticalTheme {
         return triageGreen;
       case 'BLACK':
         return triageBlack;
+      case 'CONFLICT':
+        return triageConflict;
       default:
         return triageUnassessed;
     }

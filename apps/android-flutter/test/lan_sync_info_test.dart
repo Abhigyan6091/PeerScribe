@@ -73,12 +73,13 @@ void main() {
 
     expect(data['status'], equals('OK'));
     expect(data['nodeId'], equals('node_test_mobile'));
-    expect(data['appVersion'], equals('1.0.0'));
     expect(data['platform'], equals('android-flutter'));
     expect(data['port'], equals(testPort));
     expect(data['requiresPairing'], isTrue);
-    expect(data['outboxCount'], isA<int>());
-    expect(data['ipAddresses'], isA<List>());
+    // PS-035: unauthenticated metadata must not reveal queue size, addresses or the operation.
+    expect(data.containsKey('outboxCount'), isFalse);
+    expect(data.containsKey('ipAddresses'), isFalse);
+    expect(data.containsKey('operationId'), isFalse);
 
     // CRITICAL SECURITY CHECK: Ensure zero secrets are leaked
     expect(data.containsKey('pairingPin'), isFalse);

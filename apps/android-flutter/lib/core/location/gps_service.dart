@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:math';
 import 'package:flutter/services.dart';
-import '../protocol/event_model.dart';
-import '../storage/database_helper.dart';
+import '../platform/permissions_service.dart';
 
 class GpsCoordinates {
   final double latitude;
@@ -11,7 +9,8 @@ class GpsCoordinates {
   final double accuracyMeters;
   final double? speedMps;
   final String geohash;
-  final DateTime timestamp;
+  final DateTime timestamp; // time of the fix (from the provider), not of the request
+  final String provider;
 
   GpsCoordinates({
     required this.latitude,
@@ -21,28 +20,46 @@ class GpsCoordinates {
     this.speedMps,
     required this.geohash,
     required this.timestamp,
+    this.provider = 'unknown',
   });
 
+  Duration get age => DateTime.now().toUtc().difference(timestamp.toUtc());
+
+  Map<String, dynamic> toPayload() => {
+        'latitude': latitude,
+        'longitude': longitude,
+        if (altitude != null) 'altitude_m': altitude,
+        'accuracy_m': accuracyMeters,
+        'geohash': geohash,
+        'fix_time_utc': timestamp.toUtc().toIso8601String(),
+        'provider': provider,
+        'source': 'DEVICE_LOCATION',
+      };
+
   Map<String, dynamic> toJson() => {
-    'latitude': latitude,
-    'longitude': longitude,
-    'altitude': altitude,
-    'accuracyMeters': accuracyMeters,
-    'speedMps': speedMps,
-    'geohash': geohash,
-    'timestamp': timestamp.toIso8601String(),
-  };
+        'latitude': latitude,
+        'longitude': longitude,
+        'altitude': altitude,
+        'accuracyMeters': accuracyMeters,
+        'speedMps': speedMps,
+        'geohash': geohash,
+        'timestamp': timestamp.toIso8601String(),
+      };
 }
 
-enum OperationalDutyMode {
-  dormant, // Radio silence: 0 updates, GPS turned off to preserve battery
-  field, // Tactical field duty cycle: 120s interval, 20m distance threshold
-  emergency, // Tactical emergency duty cycle: 5s continuous high-precision GPS
+enum LocationFailure { permissionDenied, providerDisabled, timeout, unavailable }
+
+class LocationResult {
+  final GpsCoordinates? fix;
+  final LocationFailure? failure;
+  const LocationResult.ok(GpsCoordinates this.fix) : failure = null;
+  const LocationResult.failed(LocationFailure this.failure) : fix = null;
 }
 
-/// Real GPS/GNSS Location Integration Service.
-/// Streams live satellite coordinates, computes tactical geohashes,
-/// emits OBSERVATION_RECORDED events, and feeds sightings into the particle filter.
+/// Device location via Android LocationManager (native channel).
+///
+/// PS-023: there is no simulated fallback. If the permission is denied, the provider is off, or
+/// no fix arrives in time, the caller receives that failure and nothing is recorded.
 class GpsService {
   static final GpsService _instance = GpsService._internal();
   factory GpsService() => _instance;
@@ -50,191 +67,61 @@ class GpsService {
 
   static const MethodChannel _locationChannel = MethodChannel('com.peerscribe.mesh/location');
 
-  bool _isTracking = false;
-  OperationalDutyMode _currentDutyMode = OperationalDutyMode.field;
   GpsCoordinates? _lastCoordinates;
-  Timer? _pollingTimer;
-
-  final StreamController<GpsCoordinates> _locationController =
-      StreamController<GpsCoordinates>.broadcast();
-
-  Stream<GpsCoordinates> get locationStream => _locationController.stream;
   GpsCoordinates? get lastCoordinates => _lastCoordinates;
-  bool get isTracking => _isTracking;
-  OperationalDutyMode get currentDutyMode => _currentDutyMode;
 
-  /// Sets the operational duty cycle mode:
-  /// - DORMANT: 0 updates (GPS radio off)
-  /// - FIELD: 120s interval (battery conservation)
-  /// - EMERGENCY: 5s interval (continuous tactical precision)
-  Future<void> setOperationalMode(OperationalDutyMode mode) async {
-    _currentDutyMode = mode;
-    switch (mode) {
-      case OperationalDutyMode.dormant:
-        await stop();
-        try {
-          await _locationChannel.invokeMethod('setDutyCycleMode', {'mode': 'DORMANT'});
-        } catch (_) {}
-        break;
-      case OperationalDutyMode.field:
-        if (_isTracking) await stop();
-        await startTracking(intervalSeconds: 120);
-        try {
-          await _locationChannel.invokeMethod('setDutyCycleMode', {'mode': 'FIELD'});
-        } catch (_) {}
-        break;
-      case OperationalDutyMode.emergency:
-        if (_isTracking) await stop();
-        await startTracking(intervalSeconds: 5);
-        try {
-          await _locationChannel.invokeMethod('setDutyCycleMode', {'mode': 'EMERGENCY'});
-        } catch (_) {}
-        break;
-    }
-  }
-
-  /// Start tracking GPS fixes when in FIELD or EMERGENCY mode.
-  Future<void> startTracking({int intervalSeconds = 10}) async {
-    if (_isTracking) return;
-    _isTracking = true;
-
-    try {
-      _locationChannel.setMethodCallHandler((call) async {
-        if (call.method == 'onLocationChanged') {
-          final Map<dynamic, dynamic> args = call.arguments;
-          _handleNativeLocationFix(args);
-        }
-      });
-
-      await _locationChannel.invokeMethod('startLocationUpdates', {
-        'interval': intervalSeconds * 1000,
-        'minDistance': intervalSeconds >= 120 ? 20.0 : 0.0,
-      });
-    } on MissingPluginException {
-      _startSimulatedGpsStream(intervalSeconds);
-    } catch (_) {
-      _startSimulatedGpsStream(intervalSeconds);
-    }
-  }
-
-  void _handleNativeLocationFix(Map<dynamic, dynamic> args) {
-    final lat = (args['latitude'] as num).toDouble();
-    final lon = (args['longitude'] as num).toDouble();
-    final alt = (args['altitude'] as num?)?.toDouble();
-    final acc = (args['accuracy'] as num?)?.toDouble() ?? 10.0;
-    final spd = (args['speed'] as num?)?.toDouble();
-
-    final coords = GpsCoordinates(
-      latitude: lat,
-      longitude: lon,
-      altitude: alt,
-      accuracyMeters: acc,
-      speedMps: spd,
-      geohash: encodeGeohash(lat, lon),
-      timestamp: DateTime.now(),
-    );
-
-    _lastCoordinates = coords;
-    _locationController.add(coords);
-  }
-
-  void _startSimulatedGpsStream(int intervalSeconds) {
-    double lat = 27.7172;
-    double lon = 85.3240;
-
-    _pollingTimer = Timer.periodic(Duration(seconds: intervalSeconds), (timer) {
-      if (!_isTracking) {
-        timer.cancel();
-        return;
-      }
-
-      lat += (Random().nextDouble() - 0.5) * 0.00005;
-      lon += (Random().nextDouble() - 0.5) * 0.00005;
-
-      final coords = GpsCoordinates(
-        latitude: lat,
-        longitude: lon,
-        altitude: 1350.0,
-        accuracyMeters: 5.0 + Random().nextDouble() * 5.0,
-        speedMps: 1.2,
-        geohash: encodeGeohash(lat, lon),
-        timestamp: DateTime.now(),
-      );
-
-      _lastCoordinates = coords;
-      _locationController.add(coords);
-    });
-  }
-
-  /// Manually inject coordinates (e.g., from external GPS puck or test suite).
-  void injectCoordinates(double lat, double lon, {double accuracyMeters = 5.0}) {
-    final coords = GpsCoordinates(
-      latitude: lat,
-      longitude: lon,
-      accuracyMeters: accuracyMeters,
-      geohash: encodeGeohash(lat, lon),
-      timestamp: DateTime.now(),
-    );
-    _lastCoordinates = coords;
-    _locationController.add(coords);
-  }
-
-  /// Records an auditable OBSERVATION_RECORDED event to SQLite outbox for a patient.
-  Future<PeerScribeEvent> recordLocationObservation({
-    required String patientId,
-    required String localNodeId,
-    required ResponderRole role,
-    double? latitude,
-    double? longitude,
+  /// Requests one current fix (fresh, or a last-known fix younger than [maxAge]).
+  Future<LocationResult> getCurrentFix({
+    Duration timeout = const Duration(seconds: 20),
+    Duration maxAge = const Duration(minutes: 2),
   }) async {
-    final lat = latitude ?? _lastCoordinates?.latitude ?? 27.7172;
-    final lon = longitude ?? _lastCoordinates?.longitude ?? 85.3240;
-    final geohash = encodeGeohash(lat, lon);
-
-    final event = PeerScribeEvent(
-      eventId: 'evt_loc_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}',
-      eventType: 'OBSERVATION_RECORDED',
-      entityId: patientId,
-      operationId: 'OP_TACTICAL',
-      actorId: localNodeId,
-      actorRole: role.name.toUpperCase(),
-      actorSequence: DateTime.now().millisecondsSinceEpoch,
-      lamportTimestamp: DateTime.now().millisecondsSinceEpoch,
-      occurredAtUtc: DateTime.now().toUtc().toIso8601String(),
-      payload: {
-        'observation_type': 'GPS_FIX',
-        'latitude': lat,
-        'longitude': lon,
-        'accuracyMeters': _lastCoordinates?.accuracyMeters ?? 10.0,
-        'sector_geohash': geohash,
-        'source': 'GPS_RECEIVER',
-      },
-    );
-
-    final db = DatabaseHelper();
-    await db.insertEvent(event);
-    return event;
-  }
-
-  Future<void> stop() async {
-    _isTracking = false;
-    _pollingTimer?.cancel();
+    final perm = await PermissionsService().request(AppCapability.location);
+    if (perm != CapabilityState.granted) return const LocationResult.failed(LocationFailure.permissionDenied);
     try {
-      await _locationChannel.invokeMethod('stopLocationUpdates');
-    } catch (_) {}
+      final res = await _locationChannel.invokeMethod<Map>('getCurrentLocation', {
+        'timeoutMs': timeout.inMilliseconds,
+        'maxAgeMs': maxAge.inMilliseconds,
+      });
+      if (res == null) return const LocationResult.failed(LocationFailure.unavailable);
+      final status = res['status']?.toString();
+      if (status == 'PROVIDER_DISABLED') return const LocationResult.failed(LocationFailure.providerDisabled);
+      if (status == 'PERMISSION_DENIED') return const LocationResult.failed(LocationFailure.permissionDenied);
+      if (status == 'TIMEOUT') return const LocationResult.failed(LocationFailure.timeout);
+      if (status != 'OK') return const LocationResult.failed(LocationFailure.unavailable);
+      final fix = fromNative(Map<String, dynamic>.from(res));
+      _lastCoordinates = fix;
+      return LocationResult.ok(fix);
+    } on MissingPluginException {
+      return const LocationResult.failed(LocationFailure.unavailable);
+    } catch (_) {
+      return const LocationResult.failed(LocationFailure.unavailable);
+    }
   }
 
-  /// Standard 32-character base32 Geohash algorithm (8-character precision ~ 38m x 19m).
+  static GpsCoordinates fromNative(Map<String, dynamic> m) {
+    final lat = (m['latitude'] as num).toDouble();
+    final lon = (m['longitude'] as num).toDouble();
+    return GpsCoordinates(
+      latitude: lat,
+      longitude: lon,
+      altitude: (m['altitude'] as num?)?.toDouble(),
+      accuracyMeters: (m['accuracy'] as num?)?.toDouble() ?? double.nan,
+      speedMps: (m['speed'] as num?)?.toDouble(),
+      geohash: encodeGeohash(lat, lon),
+      timestamp: DateTime.fromMillisecondsSinceEpoch((m['timestamp'] as num).toInt(), isUtc: true),
+      provider: m['provider']?.toString() ?? 'unknown',
+    );
+  }
+
+  /// Standard base32 geohash.
   static String encodeGeohash(double latitude, double longitude, {int precision = 8}) {
     const base32 = '0123456789bcdefghjkmnpqrstuvwxyz';
     double minLat = -90.0, maxLat = 90.0;
     double minLon = -180.0, maxLon = 180.0;
-
     final result = StringBuffer();
     int bit = 0;
     int ch = 0;
     bool isEven = true;
-
     while (result.length < precision) {
       if (isEven) {
         final mid = (minLon + maxLon) / 2.0;
@@ -253,7 +140,6 @@ class GpsService {
           maxLat = mid;
         }
       }
-
       isEven = !isEven;
       if (bit < 4) {
         bit++;
@@ -263,7 +149,6 @@ class GpsService {
         ch = 0;
       }
     }
-
     return result.toString();
   }
 }

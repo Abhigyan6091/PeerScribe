@@ -271,10 +271,19 @@ class PersonalVaultStore {
     await _db.deleteProfile();
   }
 
-  /// Explicit Emergency Snapshot Disclosure:
-  /// Produces a sanitized emergency snapshot strictly upon explicit authorized clinician trigger.
-  /// Never transmitted automatically over wireless mesh simply because a peer is nearby.
-  Map<String, dynamic>? generateEmergencySnapshot({bool authorized = true}) {
+  /// Explicit Emergency Snapshot Disclosure (PS-020).
+  ///
+  /// Loads and decrypts the profile first (v1.1 read an in-memory cache that was never filled,
+  /// so the snapshot was always empty). Only produced on an explicit user action. Emergency
+  /// contacts are excluded unless [includeContacts] is true, because the snapshot becomes part
+  /// of the shared patient record and syncs to every authorized peer.
+  Future<Map<String, dynamic>?> buildEmergencySnapshot({bool includeContacts = false}) async {
+    await getProfile();
+    return generateEmergencySnapshot(includeContacts: includeContacts);
+  }
+
+  /// Synchronous variant over the already-loaded profile.
+  Map<String, dynamic>? generateEmergencySnapshot({bool authorized = true, bool includeContacts = false}) {
     if (!authorized) return null;
     if (_cachedProfile == null || _cachedProfile!['is_configured'] != true) {
       return null;
@@ -284,7 +293,7 @@ class PersonalVaultStore {
       'blood_group': _cachedProfile!['blood_group'],
       'allergies': List<String>.from(_cachedProfile!['allergies'] as List? ?? []),
       'critical_conditions': List<String>.from(_cachedProfile!['critical_conditions'] as List? ?? []),
-      'emergency_contacts': _cachedProfile!['emergency_contacts'] ?? [],
+      if (includeContacts) 'emergency_contacts': _cachedProfile!['emergency_contacts'] ?? [],
       'is_synthetic_demo': _cachedProfile!['is_synthetic_demo'] == true,
       'disclosed_at_utc': DateTime.now().toUtc().toIso8601String(),
     };

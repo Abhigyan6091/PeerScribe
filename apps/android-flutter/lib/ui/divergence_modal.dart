@@ -1,168 +1,138 @@
 import 'package:flutter/material.dart';
-import 'package:uuid/uuid.dart';
-import 'package:peerscribe_mobile/core/protocol/event_model.dart';
-import 'package:peerscribe_mobile/core/storage/database_helper.dart';
-import 'theme.dart';
 
+import '../core/protocol/event_factory.dart';
+import '../core/protocol/roles.dart';
+import '../core/settings/app_settings.dart';
+import 'theme.dart';
+import 'widgets/format.dart';
+
+/// Human resolution of concurrent, disagreeing triage assessments (PS-004/PS-007).
+/// Requires the RESOLVE_DIVERGENCE capability and a sign-off note; records a signed
+/// DIVERGENCE_RESOLVED event that causally supersedes the conflicting assessments.
 class DivergenceResolutionDialog extends StatefulWidget {
   final String patientId;
   final Map<String, dynamic> divergenceFlag;
   final VoidCallback onResolved;
+  final EventFactory? factory;
 
   const DivergenceResolutionDialog({
-    Key? key,
+    super.key,
     required this.patientId,
     required this.divergenceFlag,
     required this.onResolved,
-  }) : super(key: key);
+    this.factory,
+  });
 
   @override
   State<DivergenceResolutionDialog> createState() => _DivergenceResolutionDialogState();
 }
 
 class _DivergenceResolutionDialogState extends State<DivergenceResolutionDialog> {
-  String _selectedCategory = 'RED';
-  final TextEditingController _noteController = TextEditingController();
-  bool _isSubmitting = false;
+  String? _selected;
+  final _note = TextEditingController();
+  String? _error;
+  bool _saving = false;
 
   @override
   void dispose() {
-    _noteController.dispose();
+    _note.dispose();
     super.dispose();
   }
 
-  Future<void> _submitResolution() async {
-    setState(() => _isSubmitting = true);
-    final db = DatabaseHelper();
-    final allEvents = await db.getAllEvents();
-    final op = await db.getActiveOperation();
-
-    final resolutionEvent = PeerScribeEvent(
-      eventId: 'res_${const Uuid().v4()}',
-      operationId: op['operation_id']?.toString() ?? 'OP_TACTICAL',
-      entityId: widget.patientId,
-      eventType: 'DIVERGENCE_RESOLVED',
-      actorId: 'node_mobile_clinician',
-      actorSequence: allEvents.length + 1,
-      lamportTimestamp: allEvents.length + 1,
-      occurredAtUtc: DateTime.now().toUtc().toIso8601String(),
-      payload: {
-        'flag_id': widget.divergenceFlag['flag_id'],
-        'resolved_category': _selectedCategory,
-        'clinician_signoff_note': _noteController.text.trim().isEmpty
-            ? 'Authorized clinician override'
-            : _noteController.text.trim(),
-      },
-    );
-
-    await db.insertEvent(resolutionEvent);
-    widget.onResolved();
-    if (mounted) Navigator.of(context).pop();
+  Future<void> _save() async {
+    if (_selected == null) return setState(() => _error = 'Choose the agreed category');
+    if (_note.text.trim().length < 5) return setState(() => _error = 'A sign-off note explaining the decision is required');
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await (widget.factory ?? EventFactory()).record(
+        entityId: widget.patientId,
+        eventType: 'DIVERGENCE_RESOLVED',
+        payload: {
+          'flag_id': widget.divergenceFlag['flag_id'],
+          'resolved_category': _selected,
+          'clinician_signoff_note': _note.text.trim(),
+          'supersedes_event_ids': widget.divergenceFlag['conflicting_event_ids'] ?? [],
+        },
+      );
+      widget.onResolved();
+      if (mounted) Navigator.pop(context, true);
+    } on EventAuthorizationException catch (e) {
+      setState(() {
+        _saving = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      setState(() {
+        _saving = false;
+        _error = 'Could not save resolution (${e.runtimeType})';
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final flag = widget.divergenceFlag;
+    final assessments = (widget.divergenceFlag['assessments'] as List?)?.cast<Map>() ?? const [];
+    final canResolve = roleCan(AppSettings().role, 'RESOLVE_DIVERGENCE');
     return AlertDialog(
       backgroundColor: TacticalTheme.surface,
-      shape: RoundedRectangleBorder(
-        side: const BorderSide(color: TacticalTheme.triageRed, width: 2),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      title: Row(
-        children: const [
-          Icon(Icons.warning_amber_rounded, color: TacticalTheme.triageRed, size: 28),
-          SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'CLINICAL DIVERGENCE DETECTED',
-              style: TextStyle(
-                color: TacticalTheme.triageRed,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ],
-      ),
+      title: Text('RESOLVE TRIAGE CONFLICT (${widget.divergenceFlag['severity'] ?? 'WARNING'})',
+          style: const TextStyle(color: TacticalTheme.triageConflict, fontSize: 15)),
       content: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: TacticalTheme.surfaceVariant,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: TacticalTheme.border),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('These assessments were made concurrently and disagree:',
+              style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
+          const SizedBox(height: 8),
+          for (final a in assessments)
+            Card(
+              color: TacticalTheme.surfaceVariant,
+              child: ListTile(
+                dense: true,
+                leading: CircleAvatar(radius: 7, backgroundColor: TacticalTheme.getTriageColor('${a['category']}')),
+                title: Text('${a['category']} by ${shortNodeId(a['actor_id']?.toString())}',
+                    style: const TextStyle(color: Colors.white)),
+                subtitle: Text('${a['rationale'] ?? ''}\n${formatUtcDateTime(a['occurred_at_utc']?.toString())}',
+                    style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
               ),
-              child: Text(
-                flag['reason']?.toString() ?? flag['description']?.toString() ?? 'Concurrent Clinical Disagreement',
-                style: const TextStyle(color: TacticalTheme.textPrimary, fontSize: 13),
-              ),
             ),
-            const SizedBox(height: 16),
-            const Text(
-              'Select Authoritative Triage Category:',
-              style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: ['RED', 'YELLOW', 'GREEN', 'BLACK'].map((cat) {
-                final isSelected = _selectedCategory == cat;
-                return Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: isSelected
-                            ? TacticalTheme.getTriageColor(cat)
-                            : TacticalTheme.surfaceVariant,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                      onPressed: () => setState(() => _selectedCategory = cat),
-                      child: Text(cat, style: const TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Clinician Sign-off Note / Rationale:',
-              style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 12, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
+          const SizedBox(height: 8),
+          if (!canResolve)
+            Text('Your role (${roleLabel(AppSettings().role)}) cannot resolve conflicts. Ask a medical responder or coordinator.',
+                style: const TextStyle(color: TacticalTheme.triageRed, fontSize: 12))
+          else ...[
+            Wrap(spacing: 6, children: [
+              for (final c in ['RED', 'YELLOW', 'GREEN', 'BLACK'])
+                ChoiceChip(
+                  label: Text(c),
+                  selected: _selected == c,
+                  selectedColor: TacticalTheme.getTriageColor(c).withValues(alpha: 0.4),
+                  onSelected: (_) => setState(() => _selected = c),
+                ),
+            ]),
             TextField(
-              controller: _noteController,
+              key: const Key('resolve_note'),
+              controller: _note,
               maxLines: 2,
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: InputDecoration(
-                filled: true,
-                fillColor: TacticalTheme.surfaceVariant,
-                border: const OutlineInputBorder(borderSide: BorderSide(color: TacticalTheme.border)),
-                hintText: 'e.g. Confirmed RED due to acute respiratory distress',
-                hintStyle: const TextStyle(color: TacticalTheme.textMuted),
-              ),
+              decoration: const InputDecoration(labelText: 'Sign-off note (required)'),
             ),
           ],
-        ),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_error!, style: const TextStyle(color: TacticalTheme.triageRed, fontSize: 12)),
+            ),
+        ]),
       ),
       actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('CANCEL', style: TextStyle(color: TacticalTheme.textMuted)),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: TacticalTheme.primary,
-            foregroundColor: Colors.black,
+        TextButton(onPressed: _saving ? null : () => Navigator.pop(context, false), child: const Text('CANCEL')),
+        if (canResolve)
+          ElevatedButton(
+            key: const Key('resolve_submit'),
+            onPressed: _saving ? null : _save,
+            child: const Text('COMMIT RESOLUTION'),
           ),
-          onPressed: _isSubmitting ? null : _submitResolution,
-          child: const Text('SIGNOFF & RESOLVE', style: TextStyle(fontWeight: FontWeight.bold)),
-        ),
       ],
     );
   }

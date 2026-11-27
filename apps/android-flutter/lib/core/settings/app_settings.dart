@@ -1,0 +1,64 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../protocol/event_model.dart';
+import '../protocol/roles.dart';
+
+enum DutyMode { field, emergency, dormant }
+
+/// Persisted per-device preferences (role, duty mode).
+///
+/// The responder role is self-declared on this device and bound to every event it signs.
+/// There is no external credential authority in this offline prototype, so a role is an
+/// accountable claim (signed, attributable to this device), not a verified qualification.
+class AppSettings {
+  static final AppSettings _instance = AppSettings._internal();
+  factory AppSettings() => _instance;
+  AppSettings._internal();
+
+  static const _kRole = 'responder_role_v1';
+  static const _kMode = 'duty_mode_v1';
+
+  ResponderRole _role = ResponderRole.medicalResponder;
+  DutyMode _mode = DutyMode.field;
+  bool _loaded = false;
+
+  ResponderRole get role => _role;
+  DutyMode get mode => _mode;
+  String get wireRoleValue => wireRole(_role);
+
+  Future<void> load() async {
+    if (_loaded) return;
+    try {
+      final p = await SharedPreferences.getInstance();
+      _role = roleFromWire(p.getString(_kRole)) ?? ResponderRole.medicalResponder;
+      final m = p.getString(_kMode);
+      _mode = DutyMode.values.firstWhere((d) => d.name == m, orElse: () => DutyMode.field);
+    } catch (_) {
+      // Host tests without the plugin keep defaults.
+    }
+    _loaded = true;
+  }
+
+  Future<void> setRole(ResponderRole role) async {
+    _role = role;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kRole, wireRole(role));
+    } catch (_) {}
+  }
+
+  Future<void> setMode(DutyMode mode) async {
+    _mode = mode;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kMode, mode.name);
+    } catch (_) {}
+  }
+
+  /// Test hook: forget cached values.
+  void resetForTest({ResponderRole role = ResponderRole.medicalResponder, DutyMode mode = DutyMode.field}) {
+    _role = role;
+    _mode = mode;
+    _loaded = true;
+  }
+}

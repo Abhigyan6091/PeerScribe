@@ -1,47 +1,59 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
-import '../protocol/event_model.dart';
-import 'lan_sync_service.dart';
 import 'mdns_discovery_service.dart';
 
-/// Representation of a physically or beacon-discovered peer responder.
+/// A responder seen via a BLE beacon.
 class DiscoveredBlePeer {
   final String nodeId;
-  final ResponderRole role;
-  final String geohash;
   final String ipAddress;
   final int port;
-  final String pairingPin;
   final int rssi;
   final DateTime lastSeen;
 
   DiscoveredBlePeer({
     required this.nodeId,
-    required this.role,
-    required this.geohash,
     required this.ipAddress,
     required this.port,
-    required this.pairingPin,
     required this.rssi,
     required this.lastSeen,
   });
 
   Map<String, dynamic> toJson() => {
-    'nodeId': nodeId,
-    'role': role.name,
-    'geohash': geohash,
-    'ipAddress': ipAddress,
-    'port': port,
-    'pairingPin': pairingPin,
-    'rssi': rssi,
-    'lastSeen': lastSeen.toIso8601String(),
-  };
+        'nodeId': nodeId,
+        'ipAddress': ipAddress,
+        'port': port,
+        'rssi': rssi,
+        'lastSeen': lastSeen.toIso8601String(),
+      };
 }
 
-/// Physical Bluetooth Low Energy (BLE) Mesh & Discovery Service.
-/// Scans for and advertises PeerScribe responders using GATT Service UUID 0x5053 ("PS").
-/// Discovered peers are automatically integrated with tactical LAN/P2P sync.
+/// Result of a native BLE start request.
+enum BleStartStatus { started, bluetoothOff, unsupported, permissionDenied, unavailable }
+
+BleStartStatus _parseStatus(Object? raw) {
+  if (raw == true) return BleStartStatus.started;
+  switch (raw) {
+    case 'STARTED':
+      return BleStartStatus.started;
+    case 'BLUETOOTH_OFF':
+      return BleStartStatus.bluetoothOff;
+    case 'UNSUPPORTED':
+      return BleStartStatus.unsupported;
+    case 'PERMISSION_DENIED':
+      return BleStartStatus.permissionDenied;
+    default:
+      return BleStartStatus.unavailable;
+  }
+}
+
+/// BLE **discovery** of nearby PeerScribe devices (service UUID 0x5053).
+///
+/// Scope (PS-015): BLE is used only to find nearby devices and learn the IP address/port at
+/// which they can be reached. Clinical data is never carried over BLE; it is exchanged over the
+/// authenticated LAN channel (Wi-Fi or hotspot). The beacon contains no secrets (PS-001), and
+/// discovering a beacon never triggers synchronization by itself (PS-002): the network
+/// controller syncs only with peers already authorized on this device.
 class BleMeshService {
   static final BleMeshService _instance = BleMeshService._internal();
   factory BleMeshService() => _instance;
@@ -52,172 +64,126 @@ class BleMeshService {
 
   bool _isAdvertising = false;
   bool _isScanning = false;
-  Timer? _advertisementHeartbeat;
+  BleStartStatus? lastAdvertiseStatus;
+  BleStartStatus? lastScanStatus;
   Timer? _scanPruneTimer;
+  bool _handlerInstalled = false;
 
   final Map<String, DiscoveredBlePeer> _discoveredPeers = {};
-  final StreamController<List<DiscoveredBlePeer>> _peersController =
-      StreamController<List<DiscoveredBlePeer>>.broadcast();
+  final StreamController<List<DiscoveredBlePeer>> _peersController = StreamController<List<DiscoveredBlePeer>>.broadcast();
+  final StreamController<DiscoveredBlePeer> _sightings = StreamController<DiscoveredBlePeer>.broadcast();
+  final StreamController<String> _adapterState = StreamController<String>.broadcast();
 
   Stream<List<DiscoveredBlePeer>> get discoveredPeersStream => _peersController.stream;
+  /// Every beacon sighting (including repeated ones), for reconnection logic.
+  Stream<DiscoveredBlePeer> get sightings => _sightings.stream;
+  /// 'ON' / 'OFF' adapter state changes reported by the native side.
+  Stream<String> get adapterState => _adapterState.stream;
   List<DiscoveredBlePeer> get discoveredPeers => _discoveredPeers.values.toList();
   bool get isAdvertising => _isAdvertising;
   bool get isScanning => _isScanning;
 
-  /// Starts advertising device presence over BLE.
-  Future<void> startAdvertising({
-    required String localNodeId,
-    required ResponderRole localRole,
-    required String geohash,
-    required int port,
-    required String pairingPin,
-    String ipAddress = '127.0.0.1',
-  }) async {
-    if (_isAdvertising) return;
-    _isAdvertising = true;
+  /// Builds the beacon payload. Exposed for tests: it must never contain secrets.
+  static String buildBeaconPayload({required String nodeId, required int port, required String ipAddress}) =>
+      jsonEncode({'v': 2, 'id': nodeId, 'p': port, 'ip': ipAddress});
 
-    final beaconData = {
-      'id': localNodeId,
-      'r': localRole.name,
-      'g': geohash,
-      'p': port,
-      'ip': ipAddress,
-      'pin': pairingPin,
-    };
-
-    try {
-      await _bleChannel.invokeMethod('startAdvertising', {
-        'serviceUuid': serviceUuid,
-        'payload': jsonEncode(beaconData),
-      });
-    } on MissingPluginException {
-      // In host test or simulator environments
-    } catch (_) {}
-
-    _advertisementHeartbeat = Timer.periodic(const Duration(seconds: 10), (_) async {
-      if (!_isAdvertising) return;
-      try {
-        await _bleChannel.invokeMethod('updateBeaconPayload', {
-          'payload': jsonEncode(beaconData),
-        });
-      } catch (_) {}
-    });
-  }
-
-  /// Starts scanning for nearby BLE PeerScribe beacons.
-  Future<void> startScanning({bool autoSyncOnDiscovery = true}) async {
-    if (_isScanning) return;
-    _isScanning = true;
-
-    try {
-      _bleChannel.setMethodCallHandler((call) async {
-        if (call.method == 'onDeviceDiscovered') {
-          final Map<dynamic, dynamic> args = call.arguments;
-          final rawPayload = args['payload'] as String?;
-          final rssi = (args['rssi'] as num?)?.toInt() ?? -60;
-          if (rawPayload != null) {
-            _handleDiscoveredBeacon(rawPayload, rssi, autoSyncOnDiscovery);
-          }
+  void _installHandler() {
+    if (_handlerInstalled) return;
+    _handlerInstalled = true;
+    _bleChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onDeviceDiscovered') {
+        final args = Map<dynamic, dynamic>.from(call.arguments as Map);
+        final raw = args['payload'] as String?;
+        final rssi = (args['rssi'] as num?)?.toInt() ?? -100;
+        if (raw != null) handleBeacon(raw, rssi);
+      } else if (call.method == 'onAdapterStateChanged') {
+        final state = call.arguments?.toString() ?? 'UNKNOWN';
+        if (state == 'OFF') {
+          _isAdvertising = false;
+          _isScanning = false;
         }
-      });
-
-      await _bleChannel.invokeMethod('startScanning', {'serviceUuid': serviceUuid});
-    } on MissingPluginException {
-      // In host test
-    } catch (_) {}
-
-    _scanPruneTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      final cutoff = DateTime.now().subtract(const Duration(seconds: 60));
-      _discoveredPeers.removeWhere((_, peer) => peer.lastSeen.isBefore(cutoff));
-      _peersController.add(discoveredPeers);
+        _adapterState.add(state);
+      }
     });
   }
 
-  void _handleDiscoveredBeacon(String rawPayload, int rssi, bool autoSync) {
+  Future<BleStartStatus> startAdvertising({required String localNodeId, required int port, required String ipAddress}) async {
+    _installHandler();
+    try {
+      final res = await _bleChannel.invokeMethod('startAdvertising', {
+        'serviceUuid': serviceUuid,
+        'payload': buildBeaconPayload(nodeId: localNodeId, port: port, ipAddress: ipAddress),
+      });
+      lastAdvertiseStatus = _parseStatus(res);
+    } on MissingPluginException {
+      lastAdvertiseStatus = BleStartStatus.unavailable;
+    } catch (_) {
+      lastAdvertiseStatus = BleStartStatus.unavailable;
+    }
+    _isAdvertising = lastAdvertiseStatus == BleStartStatus.started;
+    return lastAdvertiseStatus!;
+  }
+
+  Future<BleStartStatus> startScanning() async {
+    _installHandler();
+    try {
+      final res = await _bleChannel.invokeMethod('startScanning', {'serviceUuid': serviceUuid});
+      lastScanStatus = _parseStatus(res);
+    } on MissingPluginException {
+      lastScanStatus = BleStartStatus.unavailable;
+    } catch (_) {
+      lastScanStatus = BleStartStatus.unavailable;
+    }
+    _isScanning = lastScanStatus == BleStartStatus.started;
+    _scanPruneTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      final cutoff = DateTime.now().subtract(const Duration(seconds: 60));
+      final before = _discoveredPeers.length;
+      _discoveredPeers.removeWhere((_, peer) => peer.lastSeen.isBefore(cutoff));
+      if (before != _discoveredPeers.length) _peersController.add(discoveredPeers);
+    });
+    return lastScanStatus!;
+  }
+
+  /// Parses one beacon. Malformed or secret-bearing legacy beacons are accepted only for their
+  /// address fields; any `pin` they carry is ignored.
+  void handleBeacon(String rawPayload, int rssi) {
     try {
       final data = jsonDecode(rawPayload) as Map<String, dynamic>;
-      final peerId = data['id'] as String;
-      final roleStr = data['r'] as String? ?? 'medicalResponder';
-      final role = ResponderRole.values.firstWhere(
-        (r) => r.name.toLowerCase() == roleStr.toLowerCase(),
-        orElse: () => ResponderRole.medicalResponder,
-      );
-      final geohash = data['g'] as String? ?? 'u15ek200';
-      final ip = data['ip'] as String? ?? '127.0.0.1';
+      final peerId = data['id'];
+      if (peerId is! String || peerId.isEmpty) return;
+      final ip = data['ip'] as String? ?? '';
       final port = (data['p'] as num?)?.toInt() ?? 4322;
-      final pin = data['pin'] as String? ?? '';
-
-      final peer = DiscoveredBlePeer(
-        nodeId: peerId,
-        role: role,
-        geohash: geohash,
-        ipAddress: ip,
-        port: port,
-        pairingPin: pin,
-        rssi: rssi,
-        lastSeen: DateTime.now(),
-      );
-
-      final isNewPeer = !_discoveredPeers.containsKey(peerId);
+      if (ip.isEmpty || ip == '127.0.0.1') {
+        // A peer with no reachable IP cannot be synced with; still show it as seen.
+      }
+      final peer = DiscoveredBlePeer(nodeId: peerId, ipAddress: ip, port: port, rssi: rssi, lastSeen: DateTime.now());
       _discoveredPeers[peerId] = peer;
       _peersController.add(discoveredPeers);
+      _sightings.add(peer);
 
-      // Register with unified discovery service
       MdnsDiscoveryService().registerPeer(DiscoveredPeer(
         nodeId: peerId,
         platform: 'ble-responder',
         ipAddress: ip,
         port: port,
-        role: roleStr,
-        requiresPairing: pin.isEmpty,
-        pairingPin: pin.isNotEmpty ? pin : null,
+        role: 'unknown',
         medium: 'BLE',
         lastSeen: DateTime.now(),
       ));
-
-      if (isNewPeer && autoSync && pin.isNotEmpty) {
-        LanSyncService().syncWithPeer(
-          '$ip:$port',
-          pairingPin: pin,
-        ).catchError((_) => const LanSyncResult(success: false, peerAddress: '', timestamp: ''));
-      }
     } catch (_) {}
-  }
-
-  /// Inject discovered peer directly (for testing and manual discovery).
-  void injectDiscoveredPeer(DiscoveredBlePeer peer, {bool autoSync = false}) {
-    _discoveredPeers[peer.nodeId] = peer;
-    _peersController.add(discoveredPeers);
-
-    // Register with unified discovery service
-    MdnsDiscoveryService().registerPeer(DiscoveredPeer(
-      nodeId: peer.nodeId,
-      platform: 'ble-responder',
-      ipAddress: peer.ipAddress,
-      port: peer.port,
-      role: peer.role.name,
-      requiresPairing: peer.pairingPin.isEmpty,
-      pairingPin: peer.pairingPin.isNotEmpty ? peer.pairingPin : null,
-      medium: 'BLE',
-      lastSeen: DateTime.now(),
-    ));
-
-    if (autoSync && peer.pairingPin.isNotEmpty) {
-      LanSyncService().syncWithPeer(
-        '${peer.ipAddress}:${peer.port}',
-        pairingPin: peer.pairingPin,
-      ).catchError((_) => const LanSyncResult(success: false, peerAddress: '', timestamp: ''));
-    }
   }
 
   Future<void> stop() async {
     _isAdvertising = false;
     _isScanning = false;
-    _advertisementHeartbeat?.cancel();
     _scanPruneTimer?.cancel();
-
+    _scanPruneTimer = null;
+    _discoveredPeers.clear();
+    _peersController.add(const []);
     try {
       await _bleChannel.invokeMethod('stopAdvertising');
+    } catch (_) {}
+    try {
       await _bleChannel.invokeMethod('stopScanning');
     } catch (_) {}
   }

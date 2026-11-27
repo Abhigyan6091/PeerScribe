@@ -3,6 +3,12 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../protocol/event_model.dart';
 
+/// Current schema version. See docs/MIGRATIONS.md.
+///   v1 (<= 1.1.3): events, outbox, operations, personal_profile, peers (unused)
+///   v2 (1.2.0):    peers gains identity_public_key / authorized_at_utc / revoked /
+///                  last_sync_utc / retry_count / next_retry_utc; idx_events_actor added.
+const int databaseSchemaVersion = 2;
+
 /// Database Helper providing durable SQLite persistence with append-only immutable events,
 /// outbox queuing, idempotent duplicate rejection, and strict isolation between
 /// operational disaster records and personal health profile vaults.
@@ -52,13 +58,32 @@ class DatabaseHelper {
 
     _database = await openDatabase(
       path,
-      version: 1,
+      version: databaseSchemaVersion,
+      onConfigure: _onConfigure,
       onCreate: _onCreate,
+      onUpgrade: _onUpgrade,
     );
     return _database!;
   }
 
+  static Future<void> _onConfigure(Database db) async {
+    // PS-036: SQLite ignores FOREIGN KEY clauses unless this is enabled per connection.
+    await db.execute('PRAGMA foreign_keys = ON');
+    // Write-ahead logging: readers don't block the writer, and a crash mid-write leaves the
+    // last committed transaction intact. rawQuery because the pragma returns a row.
+    await db.rawQuery('PRAGMA journal_mode = WAL');
+  }
+
   static Future<void> _onCreate(Database db, int version) async {
+    await _createV1(db);
+    await _migrateV1toV2(db);
+  }
+
+  static Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) await _migrateV1toV2(db);
+  }
+
+  static Future<void> _createV1(Database db) async {
     // 1. Immutable Event Log Table
     await db.execute('''
       CREATE TABLE IF NOT EXISTS events (
@@ -113,7 +138,7 @@ class DatabaseHelper {
       )
     ''');
 
-    // 5. Mesh Peer Registry (Durable paired peers across restarts)
+    // 5. Mesh Peer Registry
     await db.execute('''
       CREATE TABLE IF NOT EXISTS peers (
         node_id TEXT PRIMARY KEY NOT NULL,
@@ -129,7 +154,6 @@ class DatabaseHelper {
       )
     ''');
 
-    // Default operation initialization
     await db.insert(
       'operations',
       {
@@ -143,8 +167,36 @@ class DatabaseHelper {
     );
   }
 
-  /// Inserts a new event into the immutable log and enqueues it in the outbox.
-  /// Rejects duplicate event insertion (returns false if event_id already exists).
+  /// v1 -> v2: authorized-peer registry columns. Additive only; existing rows are kept.
+  /// v1 never wrote to `peers`, but rows are preserved if present. Session secrets are never
+  /// persisted in v2 (the legacy columns stay NULL).
+  static Future<void> _migrateV1toV2(Database db) async {
+    final cols = (await db.rawQuery('PRAGMA table_info(peers)')).map((r) => r['name']).toSet();
+    Future<void> add(String name, String ddl) async {
+      if (!cols.contains(name)) await db.execute('ALTER TABLE peers ADD COLUMN $ddl');
+    }
+
+    await add('identity_public_key', 'identity_public_key TEXT');
+    await add('authorized_at_utc', 'authorized_at_utc TEXT');
+    await add('revoked', 'revoked INTEGER NOT NULL DEFAULT 0');
+    await add('last_sync_utc', 'last_sync_utc TEXT');
+    await add('retry_count', 'retry_count INTEGER NOT NULL DEFAULT 0');
+    await add('next_retry_utc', 'next_retry_utc TEXT');
+    await db.execute('UPDATE peers SET session_id = NULL, session_token = NULL, session_key_base64 = NULL');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_events_actor ON events(actor_id, actor_sequence)');
+  }
+
+  Future<int> getSchemaVersion() async {
+    final db = await getDatabase();
+    return db.getVersion();
+  }
+
+  Future<String> getJournalMode() async {
+    final db = await getDatabase();
+    final r = await db.rawQuery('PRAGMA journal_mode');
+    return r.first.values.first.toString().toLowerCase();
+  }
+
   /// Alias for insertEvent for clinical records.
   Future<bool> recordEvent(PeerScribeEvent event) => insertEvent(event);
 
@@ -159,11 +211,21 @@ class DatabaseHelper {
     return maxSeq + 1;
   }
 
-  /// Returns the highest Lamport logical timestamp recorded so far.
+  /// Returns the highest Lamport logical timestamp recorded so far (local or received).
   Future<int> getHighestLamportTimestamp() async {
     final db = await getDatabase();
     final res = await db.rawQuery('SELECT MAX(lamport_timestamp) as max_lamport FROM events');
     return (res.first['max_lamport'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Vector clock of everything stored for an entity: actor_id -> highest actor_sequence.
+  Future<Map<String, int>> getCausalContextForEntity(String entityId) async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery(
+      'SELECT actor_id, MAX(actor_sequence) AS s FROM events WHERE entity_id = ? GROUP BY actor_id',
+      [entityId],
+    );
+    return {for (final r in rows) r['actor_id'] as String: (r['s'] as num).toInt()};
   }
 
   /// Retrieves events for a specific entity ID.
@@ -172,57 +234,61 @@ class DatabaseHelper {
   /// Retrieves queued outbox events.
   Future<List<PeerScribeEvent>> getQueuedOutboxEvents() => getOutbox();
 
-  Future<bool> insertEvent(PeerScribeEvent event) async {
+  /// Idempotent insert: returns false if the event_id already exists. The duplicate check and
+  /// the insert happen in one transaction (INSERT OR IGNORE), so concurrent writers cannot
+  /// race into a constraint exception.
+  Future<bool> insertEvent(PeerScribeEvent event, {bool enqueue = true}) async {
     final db = await getDatabase();
-
-    // Idempotent duplicate check
-    final existing = await db.query(
-      'events',
-      columns: ['event_id'],
-      where: 'event_id = ?',
-      whereArgs: [event.eventId],
-      limit: 1,
-    );
-
-    if (existing.isNotEmpty) {
-      return false; // Duplicate rejected
-    }
-
     final rawJson = event.toJson();
     final payloadJson = json.encode(event.payload);
 
-    await db.transaction((txn) async {
-      await txn.insert(
-        'events',
-        {
-          'event_id': event.eventId,
-          'operation_id': event.operationId,
-          'entity_id': event.entityId,
-          'event_type': event.eventType,
-          'actor_id': event.actorId,
-          'actor_sequence': event.actorSequence,
-          'lamport_timestamp': event.lamportTimestamp,
-          'occurred_at_utc': event.occurredAtUtc,
-          'payload_json': payloadJson,
-          'raw_json': rawJson,
-        },
-        conflictAlgorithm: ConflictAlgorithm.abort,
+    return db.transaction((txn) async {
+      final inserted = await txn.rawInsert(
+        'INSERT OR IGNORE INTO events (event_id, operation_id, entity_id, event_type, actor_id, '
+        'actor_sequence, lamport_timestamp, occurred_at_utc, payload_json, raw_json) '
+        'VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [
+          event.eventId,
+          event.operationId,
+          event.entityId,
+          event.eventType,
+          event.actorId,
+          event.actorSequence,
+          event.lamportTimestamp,
+          event.occurredAtUtc,
+          payloadJson,
+          rawJson,
+        ],
       );
-
-      await txn.insert(
-        'outbox',
-        {
-          'event_id': event.eventId,
-          'enqueued_at_utc': DateTime.now().toUtc().toIso8601String(),
-          'retry_count': 0,
-          'last_attempt_utc': null,
-          'status': 'QUEUED',
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+      final changes = (await txn.rawQuery('SELECT changes() AS c')).first['c'] as int;
+      if (inserted == 0 || changes == 0) return false;
+      if (enqueue) {
+        await txn.insert(
+          'outbox',
+          {
+            'event_id': event.eventId,
+            'enqueued_at_utc': DateTime.now().toUtc().toIso8601String(),
+            'retry_count': 0,
+            'last_attempt_utc': null,
+            'status': 'QUEUED',
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      return true;
     });
+  }
 
-    return true;
+  List<PeerScribeEvent> _decodeRows(List<Map<String, Object?>> rows) {
+    final out = <PeerScribeEvent>[];
+    for (final r in rows) {
+      try {
+        out.add(PeerScribeEvent.fromJson(r['raw_json'] as String));
+      } catch (_) {
+        // A corrupted row must not make every screen unreadable; it is skipped.
+      }
+    }
+    return out;
   }
 
   /// Retrieves all persisted events ordered chronologically.
@@ -231,12 +297,15 @@ class DatabaseHelper {
     final rows = await db.query(
       'events',
       columns: ['raw_json'],
-      orderBy: 'occurred_at_utc ASC, lamport_timestamp ASC',
+      orderBy: 'lamport_timestamp ASC, occurred_at_utc ASC',
     );
+    return _decodeRows(rows);
+  }
 
-    return rows
-        .map((r) => PeerScribeEvent.fromJson(r['raw_json'] as String))
-        .toList();
+  Future<int> getEventCount() async {
+    final db = await getDatabase();
+    final r = await db.rawQuery('SELECT COUNT(*) AS c FROM events');
+    return (r.first['c'] as num).toInt();
   }
 
   /// Retrieves a specific event by its event_id, or null if not found.
@@ -249,8 +318,22 @@ class DatabaseHelper {
       whereArgs: [eventId],
       limit: 1,
     );
-    if (rows.isEmpty) return null;
-    return PeerScribeEvent.fromJson(rows.first['raw_json'] as String);
+    final decoded = _decodeRows(rows);
+    return decoded.isEmpty ? null : decoded.first;
+  }
+
+  Future<Set<String>> getExistingEventIds(Iterable<String> ids) async {
+    final list = ids.toList();
+    if (list.isEmpty) return {};
+    final db = await getDatabase();
+    final found = <String>{};
+    for (var i = 0; i < list.length; i += 500) {
+      final chunk = list.sublist(i, i + 500 > list.length ? list.length : i + 500);
+      final rows = await db.query('events',
+          columns: ['event_id'], where: 'event_id IN (${List.filled(chunk.length, '?').join(',')})', whereArgs: chunk);
+      found.addAll(rows.map((r) => r['event_id'] as String));
+    }
+    return found;
   }
 
   /// Retrieves all events for a specific patient entity.
@@ -261,27 +344,54 @@ class DatabaseHelper {
       columns: ['raw_json'],
       where: 'entity_id = ?',
       whereArgs: [patientId],
-      orderBy: 'occurred_at_utc ASC, lamport_timestamp ASC',
+      orderBy: 'lamport_timestamp ASC, occurred_at_utc ASC',
     );
-
-    return rows
-        .map((r) => PeerScribeEvent.fromJson(r['raw_json'] as String))
-        .toList();
+    return _decodeRows(rows);
   }
 
   /// Retrieves all currently queued events in the synchronization outbox.
   Future<List<PeerScribeEvent>> getOutbox() async {
     final db = await getDatabase();
     final rows = await db.rawQuery('''
-      SELECT e.raw_json 
-      FROM outbox o 
-      INNER JOIN events e ON o.event_id = e.event_id 
-      ORDER BY o.enqueued_at_utc ASC
+      SELECT e.raw_json
+      FROM outbox o
+      INNER JOIN events e ON o.event_id = e.event_id
+      ORDER BY o.enqueued_at_utc ASC, e.lamport_timestamp ASC
     ''');
+    return _decodeRows(rows);
+  }
 
-    return rows
-        .map((r) => PeerScribeEvent.fromJson(r['raw_json'] as String))
-        .toList();
+  /// Returns the oldest queued events, bounded by count and serialized size (PS-018).
+  /// A single event larger than [maxBytes] is still returned alone so it is not stuck forever;
+  /// the receiver's own limit then decides.
+  Future<List<PeerScribeEvent>> getOutboxPage({
+    int limit = 200,
+    int maxBytes = 1500000,
+    Set<String> excludeEventIds = const {},
+    String? excludeActorId,
+  }) async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery('''
+      SELECT e.event_id, e.actor_id, e.raw_json
+      FROM outbox o
+      INNER JOIN events e ON o.event_id = e.event_id
+      ORDER BY o.enqueued_at_utc ASC, e.lamport_timestamp ASC
+    ''');
+    final page = <PeerScribeEvent>[];
+    var bytes = 0;
+    for (final r in rows) {
+      if (excludeEventIds.contains(r['event_id'])) continue;
+      if (excludeActorId != null && r['actor_id'] == excludeActorId) continue;
+      final raw = r['raw_json'] as String;
+      final size = utf8.encode(raw).length;
+      if (page.isNotEmpty && (bytes + size > maxBytes || page.length >= limit)) break;
+      try {
+        page.add(PeerScribeEvent.fromJson(raw));
+        bytes += size;
+      } catch (_) {}
+      if (page.length >= limit) break;
+    }
+    return page;
   }
 
   /// Returns the count of events currently queued in the outbox without loading them into memory.
@@ -298,12 +408,14 @@ class DatabaseHelper {
   Future<void> acknowledgeOutboxEvents(List<String> eventIds) async {
     if (eventIds.isEmpty) return;
     final db = await getDatabase();
-    final placeholders = List.filled(eventIds.length, '?').join(',');
-    await db.delete(
-      'outbox',
-      where: 'event_id IN ($placeholders)',
-      whereArgs: eventIds,
-    );
+    for (var i = 0; i < eventIds.length; i += 500) {
+      final chunk = eventIds.sublist(i, i + 500 > eventIds.length ? eventIds.length : i + 500);
+      await db.delete(
+        'outbox',
+        where: 'event_id IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: chunk,
+      );
+    }
   }
 
   /// Records an unsuccessful sync attempt without deleting queued events.
@@ -311,15 +423,16 @@ class DatabaseHelper {
     if (eventIds.isEmpty) return;
     final db = await getDatabase();
     final now = DateTime.now().toUtc().toIso8601String();
-    final placeholders = List.filled(eventIds.length, '?').join(',');
-
-    await db.rawUpdate('''
-      UPDATE outbox 
-      SET retry_count = retry_count + 1, 
-          last_attempt_utc = ?, 
-          status = 'RETRYING'
-      WHERE event_id IN ($placeholders)
-    ''', [now, ...eventIds]);
+    for (var i = 0; i < eventIds.length; i += 500) {
+      final chunk = eventIds.sublist(i, i + 500 > eventIds.length ? eventIds.length : i + 500);
+      await db.rawUpdate('''
+        UPDATE outbox
+        SET retry_count = retry_count + 1,
+            last_attempt_utc = ?,
+            status = 'RETRYING'
+        WHERE event_id IN (${List.filled(chunk.length, '?').join(',')})
+      ''', [now, ...chunk]);
+    }
   }
 
   /// Retrieves the active disaster operation.
@@ -435,6 +548,22 @@ class DatabaseHelper {
     });
   }
 
+  /// Emergency wipe (PS-021): operational data AND the peer registry, in one transaction,
+  /// followed by VACUUM so deleted pages are not left in the file.
+  Future<void> emergencyWipe({bool includeVault = false}) async {
+    final db = await getDatabase();
+    await db.transaction((txn) async {
+      await txn.delete('outbox');
+      await txn.delete('events');
+      await txn.delete('peers');
+      if (includeVault) await txn.delete('personal_profile');
+    });
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      await db.execute('VACUUM');
+    } catch (_) {}
+  }
+
   /// Explicit user-authorized reset: Clears the encrypted personal health vault.
   Future<void> resetFullVault() async {
     final db = await getDatabase();
@@ -444,6 +573,10 @@ class DatabaseHelper {
       whereArgs: ['local_user'],
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // Authorized peer registry (PS-025)
+  // ---------------------------------------------------------------------------
 
   /// Saves or updates a peer in the local SQLite mesh registry.
   Future<void> savePeer(Map<String, dynamic> peerData) async {
@@ -456,29 +589,27 @@ class DatabaseHelper {
   }
 
   /// Lists all peers recorded in the local mesh registry.
-  Future<List<Map<String, dynamic>>> getPeers() async {
+  Future<List<Map<String, dynamic>>> getPeers({bool includeRevoked = true}) async {
     final db = await getDatabase();
-    try {
-      return await db.query('peers', orderBy: 'last_seen_utc DESC');
-    } catch (_) {
-      return [];
-    }
+    return db.query('peers',
+        where: includeRevoked ? null : 'revoked = 0', orderBy: 'last_seen_utc DESC');
   }
 
   /// Looks up a peer by its Node ID or IP address.
   Future<Map<String, dynamic>?> getPeer(String nodeIdOrAddress) async {
     final db = await getDatabase();
-    try {
-      final res = await db.query(
-        'peers',
-        where: 'node_id = ? OR address = ?',
-        whereArgs: [nodeIdOrAddress, nodeIdOrAddress],
-        limit: 1,
-      );
-      return res.isNotEmpty ? res.first : null;
-    } catch (_) {
-      return null;
-    }
+    final res = await db.query(
+      'peers',
+      where: 'node_id = ? OR address = ?',
+      whereArgs: [nodeIdOrAddress, nodeIdOrAddress],
+      limit: 1,
+    );
+    return res.isNotEmpty ? res.first : null;
+  }
+
+  Future<void> updatePeerFields(String nodeId, Map<String, Object?> fields) async {
+    final db = await getDatabase();
+    await db.update('peers', fields, where: 'node_id = ?', whereArgs: [nodeId]);
   }
 
   /// Deletes a peer from the local mesh registry.
@@ -486,6 +617,7 @@ class DatabaseHelper {
     final db = await getDatabase();
     await db.delete('peers', where: 'node_id = ?', whereArgs: [nodeId]);
   }
+
   /// Closes the database connection.
   Future<void> close() async {
     if (_database != null && _database!.isOpen) {

@@ -1,0 +1,225 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/services.dart';
+
+import '../identity/node_identity.dart';
+import '../settings/app_settings.dart';
+import '../storage/database_helper.dart';
+import 'ble_mesh_service.dart';
+import 'lan_sync_service.dart';
+import 'mdns_discovery_service.dart';
+
+/// Snapshot of networking state for the UI.
+class NetworkStatus {
+  final bool running;
+  final bool dormant;
+  final List<String> localIps;
+  final BleStartStatus? bleAdvertise;
+  final BleStartStatus? bleScan;
+  final String? lastEvent;
+  const NetworkStatus({
+    required this.running,
+    required this.dormant,
+    required this.localIps,
+    this.bleAdvertise,
+    this.bleScan,
+    this.lastEvent,
+  });
+}
+
+/// Owns every radio/network component and the store-and-forward retry loop.
+///
+/// * FIELD / EMERGENCY: HTTP server, UDP discovery, BLE beacon + scan, sync scheduler and the
+///   Android foreground service run.
+/// * DORMANT: all of the above are stopped and sessions dropped (PS-026).
+/// * Sync is attempted only with authorized peers (PS-002), when they are seen on the network
+///   or on a timer, with exponential backoff and jitter after failures (PS-024).
+class NetworkController {
+  static final NetworkController _instance = NetworkController._internal();
+  factory NetworkController() => _instance;
+  NetworkController._internal();
+
+  static const MethodChannel _serviceChannel = MethodChannel('com.peerscribe.mesh/service');
+  static const Duration tickInterval = Duration(seconds: 20);
+  static const Duration baseBackoff = Duration(seconds: 15);
+  static const Duration maxBackoff = Duration(minutes: 15);
+  static const Duration idlePullInterval = Duration(minutes: 2);
+
+  final LanSyncService _lan = LanSyncService();
+  final DatabaseHelper _db = DatabaseHelper();
+  final _random = Random();
+
+  bool _running = false;
+  bool _ticking = false;
+  Timer? _timer;
+  final List<StreamSubscription> _subs = [];
+  List<String> _localIps = const [];
+  String? _lastEvent;
+  final Set<String> _inFlight = {};
+
+  final _statusController = StreamController<NetworkStatus>.broadcast();
+  Stream<NetworkStatus> get statusStream => _statusController.stream;
+  final _syncCompleted = StreamController<LanSyncResult>.broadcast();
+  Stream<LanSyncResult> get syncResults => _syncCompleted.stream;
+
+  bool get isRunning => _running;
+  List<String> get localIps => _localIps;
+
+  NetworkStatus get status => NetworkStatus(
+        running: _running,
+        dormant: AppSettings().mode == DutyMode.dormant,
+        localIps: _localIps,
+        bleAdvertise: BleMeshService().lastAdvertiseStatus,
+        bleScan: BleMeshService().lastScanStatus,
+        lastEvent: _lastEvent,
+      );
+
+  void _emit([String? event]) {
+    if (event != null) _lastEvent = event;
+    _statusController.add(status);
+  }
+
+  /// Applies the current duty mode: starts or stops everything accordingly.
+  Future<void> applyMode() async {
+    if (AppSettings().mode == DutyMode.dormant) {
+      await stop();
+    } else {
+      await start();
+    }
+  }
+
+  Future<void> start() async {
+    if (_running) {
+      await _refreshDiscovery();
+      return;
+    }
+    if (!NodeIdentity().isInitialized) return;
+    _running = true;
+    await _lan.startServer(port: _lan.port);
+    await _refreshDiscovery(force: true);
+
+    _subs.add(BleMeshService().sightings.listen((p) => _onPeerSeen(p.nodeId, p.ipAddress, p.port, 'BLE')));
+    _subs.add(MdnsDiscoveryService().peersStream.listen((peers) {
+      for (final p in peers) {
+        if (p.medium != 'BLE') _onPeerSeen(p.nodeId, p.ipAddress, p.port, p.medium);
+      }
+    }));
+    _subs.add(BleMeshService().adapterState.listen((s) {
+      if (s == 'ON' && _running) _refreshDiscovery(force: true);
+      _emit('Bluetooth $s');
+    }));
+
+    try {
+      await _serviceChannel.invokeMethod('startForeground');
+    } catch (_) {}
+
+    _timer = Timer.periodic(tickInterval, (_) => tick());
+    _emit('Networking started');
+  }
+
+  Future<void> stop() async {
+    _timer?.cancel();
+    _timer = null;
+    for (final s in _subs) {
+      await s.cancel();
+    }
+    _subs.clear();
+    await BleMeshService().stop();
+    await MdnsDiscoveryService().stop();
+    await _lan.stopServer();
+    _lan.dropAllSessions();
+    try {
+      await _serviceChannel.invokeMethod('stopForeground');
+    } catch (_) {}
+    final wasRunning = _running;
+    _running = false;
+    if (wasRunning) _emit('All radios stopped (DORMANT)');
+  }
+
+  Future<void> _refreshDiscovery({bool force = false}) async {
+    final ips = await _lan.getLocalIpAddresses();
+    final changed = ips.join(',') != _localIps.join(',');
+    _localIps = ips;
+    if (changed || force) {
+      final ip = ips.isNotEmpty ? ips.first : '';
+      await MdnsDiscoveryService().stop();
+      await MdnsDiscoveryService().startDiscovery(localNodeId: _lan.nodeId, localPort: _lan.port, localIps: ips);
+      await BleMeshService().stop();
+      await BleMeshService().startAdvertising(localNodeId: _lan.nodeId, port: _lan.port, ipAddress: ip);
+      await BleMeshService().startScanning();
+      _emit(changed ? 'Network address changed' : null);
+    }
+  }
+
+  Future<void> _onPeerSeen(String nodeId, String ip, int port, String medium) async {
+    if (!_running || ip.isEmpty || ip == '127.0.0.1') return;
+    final peer = await _db.getPeer(nodeId);
+    if (peer == null || peer['node_id'] != nodeId) return; // unknown device: never auto-sync
+    if ((peer['revoked'] as int? ?? 0) != 0 || peer['pairing_status'] != 'PAIRED') return;
+    final moved = peer['address'] != ip || peer['port'] != port;
+    await _db.updatePeerFields(nodeId, {
+      'address': ip,
+      'port': port,
+      'medium': medium,
+      'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
+      if (moved) 'next_retry_utc': null,
+    });
+    final updated = Map<String, dynamic>.from(peer)
+      ..['address'] = ip
+      ..['port'] = port;
+    if (moved) updated['next_retry_utc'] = null;
+    await _maybeSync(updated, reason: 'seen via $medium');
+  }
+
+  /// One scheduler pass. Public for tests.
+  Future<void> tick() async {
+    if (!_running || _ticking) return;
+    _ticking = true;
+    try {
+      await _refreshDiscovery();
+      final peers = await _db.getPeers(includeRevoked: false);
+      for (final p in peers) {
+        await _maybeSync(Map<String, dynamic>.from(p), reason: 'scheduled');
+      }
+    } finally {
+      _ticking = false;
+    }
+  }
+
+  Duration backoffFor(int failures) {
+    final ms = baseBackoff.inMilliseconds * pow(2, min(failures, 10)).toInt();
+    final capped = min(ms, maxBackoff.inMilliseconds);
+    return Duration(milliseconds: capped ~/ 2 + _random.nextInt(capped ~/ 2 + 1));
+  }
+
+  Future<void> _maybeSync(Map<String, dynamic> peer, {required String reason}) async {
+    final nodeId = peer['node_id'] as String;
+    if (_inFlight.contains(nodeId)) return;
+    if (peer['pairing_status'] != 'PAIRED' || (peer['revoked'] as int? ?? 0) != 0) return;
+    final next = DateTime.tryParse(peer['next_retry_utc']?.toString() ?? '');
+    if (next != null && DateTime.now().toUtc().isBefore(next)) return;
+    final last = DateTime.tryParse(peer['last_sync_utc']?.toString() ?? '');
+    final outbox = await _db.getOutboxCount();
+    if (outbox == 0 && last != null && DateTime.now().toUtc().difference(last) < idlePullInterval) return;
+
+    _inFlight.add(nodeId);
+    try {
+      final res = await _lan.syncWithPeer('${peer['address']}:${peer['port']}', expectedPeerNodeId: nodeId);
+      if (res.success) {
+        _emit('Synced with ${nodeId.substring(0, min(13, nodeId.length))}: '
+            '${res.eventsSent} sent, ${res.eventsReceived} received');
+      } else {
+        final failures = (peer['retry_count'] as int? ?? 0) + 1;
+        await _db.updatePeerFields(nodeId, {
+          'retry_count': failures,
+          'next_retry_utc': DateTime.now().toUtc().add(backoffFor(failures)).toIso8601String(),
+        });
+        _emit('Sync with peer failed ($reason); retrying with backoff');
+      }
+      _syncCompleted.add(res);
+    } finally {
+      _inFlight.remove(nodeId);
+    }
+  }
+}
