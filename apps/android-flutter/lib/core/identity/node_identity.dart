@@ -54,6 +54,9 @@ class NodeIdentity {
   factory NodeIdentity() => _instance;
   NodeIdentity._internal();
 
+  /// Independent identity (dependency injection, e.g. two nodes in one test process).
+  NodeIdentity.isolated();
+
   static final Ed25519 _ed25519 = Ed25519();
 
   IdentityKeyStore _store = SecureIdentityKeyStore();

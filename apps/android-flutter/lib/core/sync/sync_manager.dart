@@ -46,9 +46,17 @@ class IngestResult {
 class SyncManager {
   static final SyncManager _instance = SyncManager._internal();
   factory SyncManager() => _instance;
-  SyncManager._internal();
+  SyncManager._internal()
+      : _db = DatabaseHelper(),
+        _identity = NodeIdentity();
 
-  final DatabaseHelper _db = DatabaseHelper();
+  /// Independent instance bound to its own database and identity (dependency injection).
+  SyncManager.isolated({required DatabaseHelper db, required NodeIdentity identity})
+      : _db = db,
+        _identity = identity;
+
+  final DatabaseHelper _db;
+  final NodeIdentity _identity;
   final _uuid = const Uuid();
 
   final _syncStatusController = StreamController<Map<String, dynamic>>.broadcast();
@@ -188,9 +196,9 @@ class SyncManager {
       if (inserted && divergence != null) {
         flaggedDivergences.add(divergence);
         _divergenceController.add(divergence);
-        if (NodeIdentity().isInitialized) {
+        if (_identity.isInitialized) {
           try {
-            final ack = await EventFactory().record(
+            final ack = await EventFactory(db: _db, identity: _identity).record(
               entityId: incomingEvent.entityId,
               eventType: 'DIVERGENCE_ACKNOWLEDGED',
               payload: {

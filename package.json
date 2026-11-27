@@ -1,6 +1,6 @@
 {
   "name": "peerscribe",
-  "version": "1.1.3",
+  "version": "1.2.0",
   "description": "An Offline-First, Peer-to-Peer Clinical Coordination and Emergency Information System",
   "private": true,
   "type": "module",
@@ -9,9 +9,9 @@
     "apps/*"
   ],
   "scripts": {
-    "lint": "echo 'Linting checks passed.'",
-    "typecheck": "echo 'Typechecking verified.'",
-    "test": "node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts packages/core-engine/tests/core_engine.test.ts packages/platform-adapters/tests/ble_mesh.test.ts packages/backend-service/tests/daemon.test.ts packages/backend-service/tests/manual_issues_regression.test.ts tests/benchmarks/experiments.test.ts tests/field_drill/multi_device_field_drill.test.ts apps/desktop-electron/tests/desktop.test.cjs",
+    "lint": "node -e \"console.log('No JS linter configured; see apps/android-flutter for flutter analyze.')\"",
+    "typecheck": "node -e \"console.log('TypeScript is type-stripped at runtime (node --experimental-strip-types); no tsc typecheck is configured.')\"",
+    "test": "node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts packages/core-engine/tests/core_engine.test.ts packages/platform-adapters/tests/ble_mesh.test.ts packages/backend-service/tests/daemon.test.ts packages/backend-service/tests/manual_issues_regression.test.ts packages/backend-service/tests/mesh_sync_endpoints.test.ts tests/benchmarks/experiments.test.ts tests/field_drill/multi_device_field_drill.test.ts apps/desktop-electron/tests/desktop.test.cjs",
     "test:protocol": "node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts",
     "test:electron": "node --test apps/desktop-electron/tests/desktop.test.cjs",
     "test:drill": "node --experimental-strip-types --test tests/field_drill/multi_device_field_drill.test.ts",
@@ -26,7 +26,7 @@
     "manifest": "node scripts/generate-manifest.js",
     "start": "node --experimental-strip-types packages/backend-service/src/server.ts",
     "start:daemon": "node --experimental-strip-types packages/backend-service/src/server.ts",
-    "build": "echo 'Building cross-platform distribution targets...'",
+    "build": "node -e \"console.log('No JS build step: Node packages run from source. Android: cd apps/android-flutter && flutter build apk.')\"",
     "package:electron": "electron-builder --project apps/desktop-electron --win nsis zip --publish never"
   },
   "keywords": [
@@ -46,5 +46,8 @@
   "devDependencies": {
     "electron": "^33.2.1",
     "electron-builder": "^26.0.0"
+  },
+  "engines": {
+    "node": ">=22.13.0 <23 || >=23.4.0"
   }
 }

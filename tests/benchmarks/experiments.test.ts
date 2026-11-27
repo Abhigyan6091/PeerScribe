@@ -17,6 +17,7 @@ import {
   DtnOutboxQueue,
   BundlePriority,
   createNostrMeshEvent,
+  blindGeohashTag,
   decryptNostrMeshEvent,
   NostrGatewayService,
   extractStructuredObservation,
@@ -232,8 +233,10 @@ test('Experiment 3: Nostr Global Gateway Bridging', () => {
   );
 
   assert.strictEqual(event.kind, 20042);
-  const geohashTag = event.tags.find(t => t[0] === 'g');
-  assert.ok(geohashTag && geohashTag[1] === 'dr5regw3');
+  // PS-033: area tag is keyed/blinded; plaintext geohash is never published.
+  assert.ok(!JSON.stringify(event).includes('dr5regw3'));
+  const areaTag = event.tags.find(t => t[0] === 'pg');
+  assert.ok(areaTag && areaTag[1] === blindGeohashTag(sharedSecret, 'dr5regw3'));
 
   // Ingest at remote base camp
   const decrypted = decryptNostrMeshEvent(event, sharedSecret);

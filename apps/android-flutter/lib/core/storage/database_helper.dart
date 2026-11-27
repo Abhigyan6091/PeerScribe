@@ -20,6 +20,11 @@ class DatabaseHelper {
   Database? _database;
   String? _customPath;
 
+  /// Independent database at [path] (dependency injection).
+  DatabaseHelper.atPath(String path) {
+    _customPath = path;
+  }
+
   /// Constructor for dependency injection and isolated testing.
   DatabaseHelper.withDatabase(Database db) {
     _database = db;

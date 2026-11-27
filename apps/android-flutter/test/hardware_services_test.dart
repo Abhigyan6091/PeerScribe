@@ -5,7 +5,6 @@
 // service — PS-003/016/023/040). These tests now check the real services and, crucially, that
 // they never fabricate data when hardware is unavailable.
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -90,8 +89,6 @@ void main() {
     });
 
     test('there is no simulated fallback: a missing provider returns a failure, not coordinates', () async {
-      final fix = GpsService.fromNative; // keep reference to show API
-      expect(fix, isNotNull);
       // permission_handler is not available on the host, so the request reports unavailable/denied
       // and getCurrentFix must fail rather than invent a position.
       final res = await GpsService().getCurrentFix(timeout: const Duration(milliseconds: 10));

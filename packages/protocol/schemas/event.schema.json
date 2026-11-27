@@ -40,6 +40,7 @@
       "type": "string",
       "enum": [
         "PATIENT_CREATED",
+        "PATIENT_UPDATED",
         "OBSERVATION_RECORDED",
         "VITALS_RECORDED",
         "INJURY_RECORDED",
@@ -49,6 +50,7 @@
         "LOCATION_OBSERVED",
         "SOS_CREATED",
         "VAULT_SNAPSHOT_ATTACHED",
+        "PHOTO_ATTACHED",
         "DIVERGENCE_ACKNOWLEDGED",
         "DIVERGENCE_RESOLVED",
         "AUTHORIZATION_FAILED"
@@ -90,6 +92,33 @@
     },
     "payload": {
       "type": "object"
+    },
+    "signature": {
+      "description": "v1.2: detached Ed25519 signature over the canonical event body (all other protocol fields, keys sorted, integral numbers without fraction), prefixed 'PeerScribe-Event-v1\n'. actor_id MUST equal 'node_' + first 24 hex chars of SHA-256(public_key).",
+      "type": "object",
+      "required": [
+        "alg",
+        "public_key",
+        "sig"
+      ],
+      "properties": {
+        "alg": {
+          "const": "Ed25519"
+        },
+        "public_key": {
+          "type": "string",
+          "description": "base64, 32 bytes"
+        },
+        "sig": {
+          "type": "string",
+          "description": "base64, 64 bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin_node_id": {
+      "type": "string",
+      "description": "Set by relaying desktop nodes; not covered by the signature."
     }
   },
   "additionalProperties": false

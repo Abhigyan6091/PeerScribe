@@ -1,0 +1,2 @@
+package: name='org.peerscribe.mobile' versionCode='5' versionName='1.2.0' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+targetSdkVersion:'36'

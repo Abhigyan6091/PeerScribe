@@ -1,13 +1,16 @@
-/// Display helpers that never throw on malformed data (PS-019).
+import '../../core/protocol/event_model.dart' show isStrictUtcTimestamp;
+
+/// Display helpers that never throw on malformed data (PS-019). Values that are not a full
+/// date-time with zone are shown as unknown rather than guessed in local time.
 String formatUtcTime(String? iso) {
-  final d = iso == null ? null : DateTime.tryParse(iso);
+  final d = (iso == null || !isStrictUtcTimestamp(iso)) ? null : DateTime.tryParse(iso);
   if (d == null) return '--:--';
   final u = d.toUtc();
   return '${u.hour.toString().padLeft(2, '0')}:${u.minute.toString().padLeft(2, '0')}';
 }
 
 String formatUtcDateTime(String? iso) {
-  final d = iso == null ? null : DateTime.tryParse(iso);
+  final d = (iso == null || !isStrictUtcTimestamp(iso)) ? null : DateTime.tryParse(iso);
   if (d == null) return 'unknown time';
   final u = d.toUtc();
   String p(int v) => v.toString().padLeft(2, '0');

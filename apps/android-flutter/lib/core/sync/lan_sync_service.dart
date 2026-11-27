@@ -180,10 +180,22 @@ class PeerRevokedException implements Exception {
 class LanSyncService {
   static final LanSyncService _instance = LanSyncService._internal();
   factory LanSyncService() => _instance;
-  LanSyncService._internal();
+  LanSyncService._internal()
+      : _db = DatabaseHelper(),
+        _syncManager = SyncManager(),
+        _identity = NodeIdentity();
 
-  final DatabaseHelper _db = DatabaseHelper();
-  final SyncManager _syncManager = SyncManager();
+  /// Independent node (own database, identity and sessions) — dependency injection, used to
+  /// run two real peers in one process for phone-to-phone sync tests.
+  LanSyncService.isolated({required DatabaseHelper db, required NodeIdentity identity})
+      : _db = db,
+        _identity = identity,
+        _syncManager = SyncManager.isolated(db: db, identity: identity);
+
+  final DatabaseHelper _db;
+  final SyncManager _syncManager;
+  final NodeIdentity _identity;
+  DatabaseHelper get database => _db;
   static final crypto_pkg.AesGcm _aesGcm = crypto_pkg.AesGcm.with256bits();
   static const Uuid _uuid = Uuid();
 
@@ -209,7 +221,7 @@ class LanSyncService {
   Stream<Map<String, String>> get incomingPairings => _incomingPairings.stream;
 
   int get port => _port;
-  String get nodeId => _nodeIdOverride ?? (NodeIdentity().isInitialized ? NodeIdentity().nodeId : 'node_uninitialized');
+  String get nodeId => _nodeIdOverride ?? (_identity.isInitialized ? _identity.nodeId : 'node_uninitialized');
   bool get isListening => _server != null;
   List<Map<String, dynamic>> get rejectedEventsLog => List.unmodifiable(_rejectedEventsLog);
 
@@ -589,8 +601,8 @@ class LanSyncService {
       'sas': derived['sas'],
       'expires_in_seconds': handshakeTtlMs ~/ 1000,
     };
-    if (NodeIdentity().isInitialized && _nodeIdOverride == null) {
-      resp['server_identity_pub'] = NodeIdentity().publicKeyBase64;
+    if (_identity.isInitialized && _nodeIdOverride == null) {
+      resp['server_identity_pub'] = _identity.publicKeyBase64;
     }
     return _json(response, HttpStatus.ok, resp);
   }
@@ -667,9 +679,9 @@ class LanSyncService {
       'server_node_id': nodeId,
       'expires_in_seconds': sessionTtlMs ~/ 1000,
     };
-    if (NodeIdentity().isInitialized && _nodeIdOverride == null) {
+    if (_identity.isInitialized && _nodeIdOverride == null) {
       resp['server_identity_proof'] =
-          base64.encode(computeIdentityProof(confirmKey, 'SERVER', handshakeId, NodeIdentity().publicKeyBase64));
+          base64.encode(computeIdentityProof(confirmKey, 'SERVER', handshakeId, _identity.publicKeyBase64));
     }
     return _json(response, HttpStatus.ok, resp);
   }
@@ -714,7 +726,7 @@ class LanSyncService {
       _recordFailedAttempt(clientIp);
       return _json(response, HttpStatus.unauthorized, {'error': 'Invalid re-authentication signature'});
     }
-    if (!NodeIdentity().isInitialized) {
+    if (!_identity.isInitialized) {
       return _json(response, HttpStatus.serviceUnavailable, {'error': 'Identity not ready'});
     }
 
@@ -733,7 +745,7 @@ class LanSyncService {
       clientNodeId: clientNodeId,
       serverNodeId: nodeId,
     );
-    final serverSig = await NodeIdentity()
+    final serverSig = await _identity
         .sign(_reauthTranscript('SERVER', clientNodeId, nodeId, clientEph, clientNonce, serverPub, serverNonce, ts));
 
     final sessionId = 'sess_${_uuid.v4()}';
@@ -932,7 +944,7 @@ class LanSyncService {
   Future<Map<String, dynamic>> pairWithPeer(String peerAddress, String pairingPin) async {
     final cleanAddress = normalizeAddress(peerAddress);
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
-    final useIdentity = NodeIdentity().isInitialized && _nodeIdOverride == null;
+    final useIdentity = _identity.isInitialized && _nodeIdOverride == null;
     try {
       final clientEphemeral = await _x25519.newKeyPair();
       final clientPub = await clientEphemeral.extractPublicKey();
@@ -942,7 +954,7 @@ class LanSyncService {
         'client_node_id': nodeId,
         'client_ephemeral_pub': base64.encode(clientPub.bytes),
         'client_nonce': base64.encode(clientNonceBytes),
-        if (useIdentity) 'client_identity_pub': NodeIdentity().publicKeyBase64,
+        if (useIdentity) 'client_identity_pub': _identity.publicKeyBase64,
       });
 
       final serverNodeId = initData['server_node_id'] as String;
@@ -976,7 +988,7 @@ class LanSyncService {
         'client_port': _port,
         if (useIdentity)
           'client_identity_proof':
-              base64.encode(computeIdentityProof(confirmKey, 'CLIENT', handshakeId, NodeIdentity().publicKeyBase64)),
+              base64.encode(computeIdentityProof(confirmKey, 'CLIENT', handshakeId, _identity.publicKeyBase64)),
       });
 
       final expectedServerProof = computeAuthProof(confirmKey, 'SERVER-PROOF', handshakeId, serverNodeId, nodeId);
@@ -1031,7 +1043,7 @@ class LanSyncService {
       final ephB64 = base64.encode((await eph.extractPublicKey()).bytes);
       final nonceB64 = base64.encode(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
       final ts = DateTime.now().toUtc().toIso8601String();
-      final sig = await NodeIdentity().sign(_reauthTranscript('CLIENT', nodeId, peerNodeId, ephB64, nonceB64, '', '', ts));
+      final sig = await _identity.sign(_reauthTranscript('CLIENT', nodeId, peerNodeId, ephB64, nonceB64, '', '', ts));
 
       final data = await _postJson(client, Uri.parse('$cleanAddress/api/v1/sync/reauth'), {
         'client_node_id': nodeId,
