@@ -1,62 +1,58 @@
-# Bluetooth & two-phone field test — v1.2.0
+# Two-phone field test — v1.2.1 (automatic connection, Bluetooth data link)
 
-**Status: BLOCKED.** No physical Android device was attached in this environment (`adb devices` returned nothing), and there is no emulator image. Every row below is **NOT TESTED** until it is run on real hardware. No result has been inferred or simulated.
+## What changed after the first field report (2026-11-28)
 
-## What BLE does in v1.2.0
+| Field report | Root cause | Fix in 1.2.1 |
+|---|---|---|
+| "Could not reach the device" at `10.50.37.137:4322` | The app advertised the phone's **mobile-data (carrier) address**, which nearby phones can never reach | Only Wi-Fi/hotspot/Ethernet interfaces are advertised (`isLocalNetworkInterface`). With no Wi-Fi, no address is advertised and Bluetooth is used |
+| Pairing code required; the shared code "didn't work" | The code was correct; the address was unreachable. Codes were also unwanted | No codes. Phones connect automatically by proving their device keys (pinned on first contact). Auto-connect switch (default on), plus Block/Unblock per device |
+| Nothing synced over Bluetooth | Bluetooth only discovered devices | New BLE GATT data link: request characteristic `0x5055` (write) and response `0x5056` (notify), framed and paged. Wi-Fi is used when both phones are on the same network; otherwise Bluetooth |
+| Red screen `_dependents.isEmpty` | A dialog's text controller was disposed while the dialog was still closing | Dialogs own and dispose their controllers (`TextPromptDialog`) |
 
-- **Advertise:** service UUID `0x5053`, connectable, `ADVERTISE_MODE_BALANCED`.
-- **GATT characteristic** `0x5054` (read) serves the beacon `{"v":2,"id":<node id>,"p":<port>,"ip":<LAN IP>}`. There are no secrets in it.
-- **Scan:** filtered on `0x5053`, at most one GATT read per device every 15 s, connection with `TRANSPORT_LE`.
-- **On a sighting:**
-  - An **authorized** peer has its address updated and is synced over LAN.
-  - An **unknown** device is only listed under *Nearby (not paired)*.
-- **No clinical data over BLE** (PS-015). Both phones must share a Wi-Fi network or hotspot.
+**Host-verified:** sync over the Bluetooth link code path, with a simulated radio (`test/regression/ble_link_test.dart`), and automatic first-contact sync over Wi-Fi (`discovery_regression_test.dart`).
 
-## Equipment
+**Not yet verified:** the real Android radio (`BleLinkBridge.kt`). That's what this test is for.
 
-- Two Android phones, ideally one on Android 12–14 and one on Android ≤ 11.
-- USB cables, and `adb` on the PC.
-- A Wi-Fi hotspot: phone A can host it, or a separate router.
-- Install the app from `build/app/outputs/flutter-apk/app-debug.apk`:
+## Setup
+
+1. Install the new `app-debug.apk` on **both** phones. Uninstalling the old version first is fine: it gives each phone a fresh identity.
+2. On both phones:
+   - Turn Bluetooth on, and Location on (some phones need it for Bluetooth scanning).
+   - Open PeerScribe and make sure the mode is **FIELD**.
+   - Go to **DEVICES & SYNC**, tap **ENABLE BLUETOOTH** if shown, and allow *Nearby devices* and notifications.
+   - Check that "Auto-connect to nearby PeerScribe phones" is **on**.
+3. Keep the phones within about 5 m of each other, with PeerScribe open on both.
+
+## Tests
+
+| # | Network on the phones | Steps | Expected |
+|---|---|---|---|
+| 1 | **Mobile data ON, Wi-Fi OFF** (this failed before) | Create casualty X on A, wait ≤ 1 min | X appears on B. A's sync log shows a **Bluetooth** icon and "1 sent". "THIS PHONE" shows "No Wi-Fi/hotspot address — Bluetooth will be used" |
+| 2 | Same | Create casualty Y on B | Y appears on A |
+| 3 | Both on the **same Wi-Fi router** | Create casualty Z on A | Z appears on B; the sync log shows **Wi-Fi**. If the router isolates clients, Bluetooth is used instead (still syncs) |
+| 4 | A's **hotspot**, B connected to it | Add vitals on B | Appear on A via Wi-Fi |
+| 5 | **Airplane mode with Bluetooth on**, both phones | Add a note on A | Appears on B via Bluetooth |
+| 6 | Any | On A, add a 2nd record while B is >20 m away, then walk back | Syncs automatically once in range (retry with backoff ≤ 5 min; pull down to refresh to retry now) |
+| 7 | Any | Repeat SYNC NOW | "0 received"; no duplicate casualties |
+| 8 | Any | Triage X GREEN on A and RED on B **while apart**, then bring them together | Both show X as CONFLICT (GREEN vs RED) with RESOLVE |
+| 9 | Any | On B, tap BLOCK on A; add a record on A | It never reaches B; A's log shows "blocked". UNBLOCK restores sync |
+| 10 | Any | Turn auto-connect OFF on B, install on a 3rd phone C | C cannot connect to B until B taps **ALLOW & CONNECT** |
+| 11 | Any | Force-stop and reopen both phones | Records persist; phones reconnect by themselves |
+| 12 | Any | Switch A to DORMANT | B no longer sees A; A's notification disappears |
+| 13 | Any | Take a photo on A | Photo appears on B (over Bluetooth this can take 30–60 s) |
+
+## If something fails, send
+
+- A screenshot of **DEVICES & SYNC** on both phones (the THIS PHONE card, the device list, the SYNC LOG and the Bluetooth link counters at the bottom).
+- If possible, the USB log:
 
 ```powershell
-adb -s <serialA> install -r app-debug.apk
-```
-```powershell
-adb -s <serialB> install -r app-debug.apk
+adb logcat -s PeerScribeNative PeerScribeLink flutter
 ```
 
-Capture logs on both phones for every run:
+## Known limits
 
-```powershell
-adb -s <serialA> logcat -s PeerScribeNative flutter > fieldA.log
-```
-
-## Procedure and result sheet
-
-| # | Step | Expected | A result | B result | Evidence |
-|---|---|---|---|---|---|
-| 1 | Install and launch on both | Home screen, no crash | NOT TESTED | NOT TESTED | screenshot |
-| 2 | Settings → About fingerprint on each | Fingerprints differ (unique identity) | NOT TESTED | NOT TESTED | screenshot |
-| 3 | Devices & Sync → ENABLE BLUETOOTH DISCOVERY; deny | "permission needed" shown; app keeps working | NOT TESTED | NOT TESTED | screenshot |
-| 4 | Repeat and allow | "Bluetooth discovery: scanning" | NOT TESTED | NOT TESTED | screenshot + logcat |
-| 5 | Turn Bluetooth off, then on | Status shows "Bluetooth is off", then resumes scanning automatically | NOT TESTED | NOT TESTED | logcat `onAdapterStateChanged` |
-| 6 | Both on the same hotspot, wait 30 s | Each shows the other under *Nearby (not paired)* with an IP | NOT TESTED | NOT TESTED | screenshot |
-| 7 | Read A's beacon with a BLE scanner app (e.g. nRF Connect) | Payload contains only v/id/p/ip, **no code** | NOT TESTED | — | screenshot |
-| 8 | B: GENERATE PAIRING CODE. A: PAIR, enter wrong code 3× | 401 ×3, then "Too many failed attempts" | NOT TESTED | NOT TESTED | screenshot |
-| 9 | B: new code; A: pair with correct code | Both show the **same** 6-char verification code | NOT TESTED | NOT TESTED | screenshots of both |
-| 10 | A and B each create a casualty, triage and vitals, **offline** (airplane mode + Wi-Fi off) | Saved locally; "Waiting to sync" > 0 | NOT TESTED | NOT TESTED | screenshot |
-| 11 | Reconnect Wi-Fi/hotspot only | Within ~1 min both phones show both casualties (automatic retry) | NOT TESTED | NOT TESTED | screenshots + logcat |
-| 12 | SYNC NOW again | 0 received; no duplicate casualties | NOT TESTED | NOT TESTED | screenshot |
-| 13 | Disconnect; A triages casualty X GREEN, B triages X RED; reconnect | Both show X as CONFLICT (GREEN vs RED) with RESOLVE | NOT TESTED | NOT TESTED | screenshots |
-| 14 | Resolve on A (medical responder, note) | Both show resolved category after sync | NOT TESTED | NOT TESTED | screenshots |
-| 15 | Walk out of Wi-Fi range during SYNC NOW | Sync fails cleanly; outbox kept; delivered after return | NOT TESTED | NOT TESTED | logcat |
-| 16 | Lock screen 10 min in FIELD mode, add an event on the other phone | Notification "PeerScribe sync active"; event arrives | NOT TESTED | NOT TESTED | screenshot |
-| 17 | Force-stop and reopen both; reboot one | Records persist; paired devices reconnect without a code | NOT TESTED | NOT TESTED | screenshot |
-| 18 | B: REVOKE A. A: add event + SYNC NOW | A gets "Peer rejected sync"; B does not receive the event | NOT TESTED | NOT TESTED | screenshot |
-| 19 | DORMANT on A | B no longer discovers A; A's notification disappears | NOT TESTED | NOT TESTED | screenshot |
-| 20 | Photo (camera), dictation (mic), Record location | Real image / recognized text / real fix; denial shows a message and nothing is saved | NOT TESTED | NOT TESTED | screenshots |
-| 21 | Run `flutter test integration_test/app_flow_test.dart -d <serial>` | Passes | NOT TESTED | NOT TESTED | console log |
-| 22 | Battery: 1 h FIELD mode, screen off | Record % drop (`adb shell dumpsys batterystats`) | NOT TESTED | NOT TESTED | dumpsys |
-
-Store evidence in `qa-report/evidence/screenshots/` and `qa-report/evidence/logs/field/`, then update this table.
+- **Speed:** Bluetooth carries roughly 10–50 KB/s, so photos are slow over it.
+- **Range:** about 10 m indoors.
+- **Visibility:** some phones stop Bluetooth advertising when the screen is off, despite the foreground service. If sync only works with the screen on, report the phone model.
+- **Security trade-off of auto-connect:** any phone running PeerScribe nearby receives the casualty records. Records stay signed and encrypted in transit, and you can block devices or turn auto-connect off.

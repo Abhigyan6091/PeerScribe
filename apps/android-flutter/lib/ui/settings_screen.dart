@@ -10,6 +10,7 @@ import '../core/settings/app_settings.dart';
 import '../core/sync/network_controller.dart';
 import 'profile_screen.dart';
 import 'theme.dart';
+import 'widgets/dialogs.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -44,44 +45,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _wipe() async {
-    bool includeVault = false;
-    final ctl = TextEditingController();
-    final go = await showDialog<bool>(
+    // Not disposed on purpose: the dialog route may still read it during its exit animation.
+    final includeVault = ValueNotifier<bool>(false);
+    final typed = await showDialog<String>(
       context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => AlertDialog(
-          backgroundColor: TacticalTheme.surface,
-          title: const Text('EMERGENCY WIPE', style: TextStyle(color: TacticalTheme.triageRed)),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Permanently deletes every casualty record on this phone, the sync queue and all paired devices, '
-                'and replaces this device\'s identity key. Records not yet synced are lost. This cannot be undone.'),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: includeVault,
-              onChanged: (v) => set(() => includeVault = v ?? false),
-              title: const Text('Also delete my personal health profile'),
-            ),
-            TextField(
-              key: const Key('wipe_confirm'),
-              controller: ctl,
-              decoration: const InputDecoration(labelText: 'Type WIPE to confirm'),
-            ),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('CANCEL')),
-            ElevatedButton(
-              key: const Key('wipe_submit'),
-              style: ElevatedButton.styleFrom(backgroundColor: TacticalTheme.triageRed),
-              onPressed: () => Navigator.pop(c, ctl.text.trim() == 'WIPE'),
-              child: const Text('WIPE NOW'),
-            ),
-          ],
+      builder: (_) => TextPromptDialog(
+        title: 'EMERGENCY WIPE',
+        message: 'Permanently deletes every casualty record on this phone, the sync queue and all known devices, '
+            'and replaces this phone’s identity key. Records not yet synced are lost. This cannot be undone.',
+        extra: ValueListenableBuilder<bool>(
+          valueListenable: includeVault,
+          builder: (_, v, __) => CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: v,
+            onChanged: (x) => includeVault.value = x ?? false,
+            title: const Text('Also delete my personal health profile'),
+          ),
         ),
+        hint: 'Type WIPE to confirm',
+        confirmLabel: 'WIPE NOW',
+        confirmColor: TacticalTheme.triageRed,
+        fieldKey: const Key('wipe_confirm'),
+        confirmKey: const Key('wipe_submit'),
+        validator: (v) => v == 'WIPE' ? null : 'Type WIPE in capitals',
       ),
     );
-    ctl.dispose();
+    final go = typed == 'WIPE';
     if (go != true || !mounted) return;
-    final report = await EmergencyWipeService().execute(includeVault: includeVault);
+    final report = await EmergencyWipeService().execute(includeVault: includeVault.value);
     await NetworkController().applyMode();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(

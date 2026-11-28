@@ -12,7 +12,8 @@ import '../core/sync/network_controller.dart';
 import 'theme.dart';
 import 'widgets/format.dart';
 
-/// Devices & Sync: identity, pairing, discovered devices, authorized peers (PS-012, PS-025).
+/// Devices & Sync. No pairing codes: nearby PeerScribe phones connect automatically (while
+/// auto-connect is on) over Wi-Fi/hotspot when possible, otherwise over Bluetooth.
 class PeersScreen extends StatefulWidget {
   const PeersScreen({super.key});
   @override
@@ -21,24 +22,30 @@ class PeersScreen extends StatefulWidget {
 
 class _PeersScreenState extends State<PeersScreen> {
   final _lan = LanSyncService();
+  final _net = NetworkController();
   final List<StreamSubscription> _subs = [];
   Timer? _tick;
   List<Map<String, dynamic>> _peers = [];
-  List<DiscoveredPeer> _discovered = [];
-  String? _busyPeer;
+  List<DiscoveredPeer> _nearby = [];
+  CapabilityState? _btPerm;
 
   @override
   void initState() {
     super.initState();
     _subs.add(_lan.peersChanged.listen((_) => _reload()));
-    _subs.add(MdnsDiscoveryService().peersStream.listen((p) => setState(() => _discovered = p)));
-    _subs.add(NetworkController().statusStream.listen((_) => setState(() {})));
-    _subs.add(_lan.incomingPairings.listen(_onIncomingPairing));
-    _discovered = MdnsDiscoveryService().discoveredPeers;
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _lan.isPinActive()) setState(() {});
+    _subs.add(MdnsDiscoveryService().peersStream.listen((p) {
+      if (mounted) setState(() => _nearby = p);
+    }));
+    _subs.add(_net.statusStream.listen((_) {
+      if (mounted) setState(() {});
+    }));
+    _subs.add(_net.syncResults.listen((_) => _reload()));
+    _nearby = MdnsDiscoveryService().discoveredPeers;
+    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted) setState(() {});
     });
     _reload();
+    _checkPermission();
   }
 
   @override
@@ -50,32 +57,9 @@ class _PeersScreenState extends State<PeersScreen> {
     super.dispose();
   }
 
-  Future<void> _onIncomingPairing(Map<String, String> e) async {
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Device paired with this phone'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(e['sas'] ?? '', key: const Key('host_sas_code'),
-              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: 4)),
-          const SizedBox(height: 8),
-          Text('${shortNodeId(e['peerNodeId'])} paired using your code. Check that its screen shows the same verification code.'),
-        ]),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(c);
-              await _lan.revokePeer(e['peerNodeId']!);
-              _snack('Device revoked.');
-            },
-            child: const Text('CODES DIFFER — REVOKE'),
-          ),
-          ElevatedButton(onPressed: () => Navigator.pop(c), child: const Text('MATCH')),
-        ],
-      ),
-    );
-    await _reload();
+  Future<void> _checkPermission() async {
+    final s = await PermissionsService().status(AppCapability.nearbyDevices);
+    if (mounted) setState(() => _btPerm = s);
   }
 
   Future<void> _reload() async {
@@ -96,135 +80,14 @@ class _PeersScreenState extends State<PeersScreen> {
       _snack('Nearby-devices permission is blocked. Enable it in system Settings.', error: true);
       await PermissionsService().openSettings();
     } else if (s != CapabilityState.granted) {
-      _snack('Bluetooth discovery needs the Nearby devices permission.', error: true);
+      _snack('Bluetooth needs the Nearby devices permission.', error: true);
     }
-    await NetworkController().stop();
-    await NetworkController().applyMode();
-    if (mounted) setState(() {});
+    await _net.stop();
+    await _net.applyMode();
+    await _checkPermission();
   }
 
-  Future<void> _pairDialog({String? host}) async {
-    final hostCtl = TextEditingController(text: host ?? '');
-    final codeCtl = TextEditingController();
-    final res = await showDialog<Map<String, dynamic>>(
-      context: context,
-      builder: (c) {
-        String? error;
-        bool busy = false;
-        return StatefulBuilder(builder: (c, set) {
-          return AlertDialog(
-            backgroundColor: TacticalTheme.surface,
-            title: const Text('PAIR WITH DEVICE'),
-            content: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('On the other device open Devices & Sync → Generate pairing code, then enter its address and code.',
-                  style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
-              TextField(
-                key: const Key('pair_host'),
-                controller: hostCtl,
-                decoration: const InputDecoration(labelText: 'Address (IP:port)', hintText: '192.168.43.20:4322'),
-              ),
-              TextField(
-                key: const Key('pair_code'),
-                controller: codeCtl,
-                textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(labelText: 'Pairing code', hintText: 'XXXX-XXXX'),
-              ),
-              if (busy) const Padding(padding: EdgeInsets.only(top: 12), child: CircularProgressIndicator()),
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(error!, style: const TextStyle(color: TacticalTheme.triageRed, fontSize: 12)),
-                ),
-            ]),
-            actions: [
-              TextButton(onPressed: busy ? null : () => Navigator.pop(c), child: const Text('CANCEL')),
-              ElevatedButton(
-                key: const Key('pair_submit'),
-                onPressed: busy
-                    ? null
-                    : () async {
-                        if (hostCtl.text.trim().isEmpty || codeCtl.text.trim().isEmpty) {
-                          set(() => error = 'Address and pairing code are both required.');
-                          return;
-                        }
-                        set(() {
-                          busy = true;
-                          error = null;
-                        });
-                        try {
-                          final creds = await _lan.pairWithPeer(hostCtl.text.trim(), codeCtl.text.trim().toUpperCase());
-                          if (c.mounted) Navigator.pop(c, creds);
-                        } catch (e) {
-                          set(() {
-                            busy = false;
-                            error = e.toString().contains('401')
-                                ? 'Code rejected or expired. Generate a new code on the other device.'
-                                : e.toString().contains('429')
-                                    ? 'Too many failed attempts. Wait 5 minutes.'
-                                    : 'Could not reach the device. Check you are on the same Wi-Fi or hotspot.';
-                          });
-                        }
-                      },
-                child: const Text('PAIR'),
-              ),
-            ],
-          );
-        });
-      },
-    );
-    hostCtl.dispose();
-    codeCtl.dispose();
-    if (res == null || !mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Confirm the code on both screens'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('${res['sas']}', key: const Key('sas_code'), style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, letterSpacing: 4)),
-          const SizedBox(height: 8),
-          Text('Paired with ${shortNodeId(res['serverNodeId']?.toString())}. '
-              'The other device shows the same verification code in its pairing panel. If it differs, remove this device immediately.'
-              '${res['identityPinned'] == true ? '' : '\n\nThis peer is a legacy desktop node: it does not pin an identity key, so it must be re-paired with a code after a restart.'}'),
-        ]),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(c);
-              await _lan.removePeer(res['serverNodeId'] as String);
-              _snack('Pairing removed.');
-            },
-            child: const Text('CODES DIFFER — REMOVE'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(c);
-              await _sync(res['serverNodeId'] as String, res['peerAddress'] as String);
-            },
-            child: const Text('MATCH — SYNC NOW'),
-          ),
-        ],
-      ),
-    );
-    await _reload();
-  }
-
-  Future<void> _sync(String nodeId, String address) async {
-    setState(() => _busyPeer = nodeId);
-    final r = await _lan.syncWithPeer(address, expectedPeerNodeId: nodeId);
-    if (!mounted) return;
-    setState(() => _busyPeer = null);
-    _snack(
-      r.success
-          ? 'Synced: ${r.eventsSent} sent, ${r.eventsReceived} received'
-              '${r.eventsRejected > 0 ? ', ${r.eventsRejected} rejected by peer' : ''}'
-              '${r.divergencesFlagged > 0 ? ', ${r.divergencesFlagged} conflicts flagged' : ''}'
-          : 'Sync failed: ${r.errorMessage}',
-      error: !r.success,
-    );
-    await _reload();
-  }
-
-  Future<void> _confirm(String title, String body, Future<void> Function() action) async {
+  Future<bool> _confirm(String title, String body) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -236,171 +99,252 @@ class _PeersScreenState extends State<PeersScreen> {
         ],
       ),
     );
-    if (ok == true) await action();
+    return ok == true;
+  }
+
+  Map<String, dynamic>? _peerRow(String nodeId) {
+    for (final p in _peers) {
+      if (p['node_id'] == nodeId) return p;
+    }
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
     final id = NodeIdentity();
-    final net = NetworkController();
     final dormant = AppSettings().mode == DutyMode.dormant;
-    final code = _lan.pairingPin;
-    final authorizedIds = _peers.map((p) => p['node_id']).toSet();
+    final auto = AppSettings().autoConnect;
+    final scan = BleMeshService().lastScanStatus;
+    final ips = _net.localIps;
+
+    // Union of devices seen nearby and devices known from before.
+    final ids = <String>{..._nearby.map((n) => n.nodeId), ..._peers.map((p) => p['node_id'] as String)};
+    ids.remove(_lan.nodeId);
+    final rows = ids.toList()
+      ..sort((a, b) {
+        final na = _nearby.any((n) => n.nodeId == a) ? 0 : 1;
+        final nb = _nearby.any((n) => n.nodeId == b) ? 0 : 1;
+        return na != nb ? na.compareTo(nb) : a.compareTo(b);
+      });
 
     return Scaffold(
       appBar: AppBar(title: const Text('DEVICES & SYNC')),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        if (dormant)
-          const Card(
-            color: TacticalTheme.surfaceVariant,
-            child: ListTile(
-              leading: Icon(Icons.portable_wifi_off),
-              title: Text('DORMANT mode: networking is off'),
-              subtitle: Text('Switch to FIELD or EMERGENCY on the home screen to pair or sync.'),
-            ),
-          ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('THIS DEVICE', style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              SelectableText(id.isInitialized ? id.nodeId : '—', style: const TextStyle(fontSize: 12)),
-              Text('Fingerprint ${id.isInitialized ? id.fingerprint : '—'}',
-                  style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
-              const SizedBox(height: 4),
-              Text(
-                net.localIps.isEmpty
-                    ? 'No Wi-Fi/hotspot address — join the same network as the other device.'
-                    : 'Address: ${net.localIps.map((ip) => '$ip:${_lan.port}').join(', ')}',
-                key: const Key('local_address'),
-                style: const TextStyle(fontSize: 12),
+      body: RefreshIndicator(
+        onRefresh: () async {
+          await _net.tick();
+          await _reload();
+        },
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          if (dormant)
+            const Card(
+              color: TacticalTheme.surfaceVariant,
+              child: ListTile(
+                leading: Icon(Icons.portable_wifi_off),
+                title: Text('DORMANT mode: all radios are off'),
+                subtitle: Text('Switch to FIELD or EMERGENCY on the home screen to sync.'),
               ),
-              Text('Bluetooth discovery: ${_bleLabel(BleMeshService().lastScanStatus)}',
-                  style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
-              const SizedBox(height: 8),
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                if (code.isEmpty)
-                  ElevatedButton.icon(
-                    key: const Key('generate_code'),
-                    onPressed: dormant
-                        ? null
-                        : () async {
-                            await NetworkController().applyMode();
-                            setState(() => _lan.generatePairingCode());
-                          },
-                    icon: const Icon(Icons.qr_code_2),
-                    label: const Text('GENERATE PAIRING CODE'),
-                  )
-                else
-                  OutlinedButton(onPressed: () => setState(_lan.cancelPairingCode), child: const Text('CANCEL CODE')),
-                OutlinedButton.icon(
-                  onPressed: _enableBluetooth,
-                  icon: const Icon(Icons.bluetooth),
-                  label: const Text('ENABLE BLUETOOTH DISCOVERY'),
+            ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('THIS PHONE', style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Text(id.isInitialized ? 'ID ${shortNodeId(id.nodeId)} • ${id.fingerprint}' : '—',
+                    style: const TextStyle(fontSize: 12)),
+                const SizedBox(height: 4),
+                _statusLine(
+                  Icons.wifi,
+                  ips.isEmpty ? 'No Wi-Fi/hotspot address — Bluetooth will be used' : 'Wi-Fi ${ips.first}:${_lan.port}',
+                  ips.isEmpty ? TacticalTheme.textMuted : TacticalTheme.triageGreen,
+                ),
+                _statusLine(Icons.bluetooth, 'Bluetooth: ${_bleLabel(scan, _btPerm)}',
+                    scan == BleStartStatus.started ? TacticalTheme.triageGreen : TacticalTheme.triageRed),
+                if (scan != BleStartStatus.started)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: OutlinedButton.icon(
+                      key: const Key('enable_bluetooth'),
+                      onPressed: dormant ? null : _enableBluetooth,
+                      icon: const Icon(Icons.bluetooth_searching),
+                      label: const Text('ENABLE BLUETOOTH'),
+                    ),
+                  ),
+                const Divider(),
+                SwitchListTile(
+                  key: const Key('auto_connect'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Auto-connect to nearby PeerScribe phones'),
+                  subtitle: Text(
+                    auto
+                        ? 'On: any nearby phone running PeerScribe connects and receives casualty records automatically. Block a device to stop it.'
+                        : 'Off: only devices you allow below can connect.',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  value: auto,
+                  onChanged: (v) async {
+                    await AppSettings().setAutoConnect(v);
+                    setState(() {});
+                  },
                 ),
               ]),
-              if (code.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Text(code, key: const Key('pairing_code'), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, letterSpacing: 3)),
-                Text('Valid ${_lan.pairingCodeSecondsLeft} s • single use • enter it on the other device. '
-                    'Never share it by radio or message.',
-                    style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
-              ],
-            ]),
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        ElevatedButton.icon(
-          key: const Key('pair_with_device'),
-          onPressed: dormant ? null : () => _pairDialog(),
-          icon: const Icon(Icons.link),
-          label: const Text('PAIR WITH ANOTHER DEVICE'),
-        ),
-        const SizedBox(height: 16),
-        const Text('NEARBY (not paired)', style: TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
-        ..._discovered.where((d) => !authorizedIds.contains(d.nodeId)).map((d) => ListTile(
-              leading: Icon(d.medium == 'BLE' ? Icons.bluetooth : Icons.wifi),
-              title: Text(shortNodeId(d.nodeId)),
-              subtitle: Text(d.ipAddress.isEmpty ? 'no reachable address' : '${d.ipAddress}:${d.port} • ${d.medium}'),
-              trailing: TextButton(
-                onPressed: d.ipAddress.isEmpty || dormant ? null : () => _pairDialog(host: '${d.ipAddress}:${d.port}'),
-                child: const Text('PAIR'),
+          const SizedBox(height: 12),
+          const Text('DEVICES', style: TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
+          if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text(
+                'No PeerScribe phones found yet. Keep both phones within ~10 m with Bluetooth on and PeerScribe open in FIELD mode.',
+                style: TextStyle(color: TacticalTheme.textMuted),
               ),
-            )),
-        if (_discovered.where((d) => !authorizedIds.contains(d.nodeId)).isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(8),
-            child: Text('No unpaired devices discovered.', style: TextStyle(color: TacticalTheme.textMuted)),
-          ),
-        const SizedBox(height: 16),
-        const Text('PAIRED DEVICES', style: TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
-        if (_peers.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(8),
-            child: Text('No paired devices. Clinical data is only exchanged with paired devices.',
-                style: TextStyle(color: TacticalTheme.textMuted)),
-          ),
-        ..._peers.map(_peerTile),
-        if (net.status.lastEvent != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: Text('Last network event: ${net.status.lastEvent}', style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
-          ),
-      ]),
+            ),
+          ...rows.map(_deviceTile),
+          const SizedBox(height: 16),
+          const Text('SYNC LOG', style: TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
+          if (_net.syncLog.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('No sync attempts yet.', style: TextStyle(color: TacticalTheme.textMuted)),
+            ),
+          ..._net.syncLog.take(20).map(_logTile),
+          if (_net.bleLink != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'Bluetooth link: ${_net.bleLink!.framesSent} frames / ${(_net.bleLink!.bytesSent / 1024).toStringAsFixed(1)} KB sent, '
+                '${_net.bleLink!.framesReceived} frames / ${(_net.bleLink!.bytesReceived / 1024).toStringAsFixed(1)} KB received',
+                key: const Key('ble_counters'),
+                style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11),
+              ),
+            ),
+          if (_net.status.lastEvent != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('Last event: ${_net.status.lastEvent}', style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
+            ),
+        ]),
+      ),
     );
   }
 
-  Widget _peerTile(Map<String, dynamic> p) {
-    final nodeId = p['node_id'] as String;
-    final revoked = (p['revoked'] as int? ?? 0) != 0;
-    final pinned = p['identity_public_key'] != null;
-    final address = '${p['address']}:${p['port']}';
+  Widget _statusLine(IconData icon, String text, Color color) => Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Row(children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 6),
+          Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
+        ]),
+      );
+
+  Widget _deviceTile(String nodeId) {
+    final near = _nearby.where((n) => n.nodeId == nodeId).firstOrNull;
+    final row = _peerRow(nodeId);
+    final blocked = (row?['revoked'] as int? ?? 0) != 0;
+    final known = row != null && (row['pairing_status'] == 'PAIRED' || row['pairing_status'] == 'ALLOWED');
+    final syncing = _net.isSyncing(nodeId);
+    final auto = AppSettings().autoConnect;
+    final viaWifi = near != null && near.ipAddress.isNotEmpty && _net.localIps.any((ip) => sameSubnet24(ip, near.ipAddress));
+    final viaBle = near?.bleAddress != null || (row?['ble_address'] != null);
+    final lastSync = row?['last_sync_utc'] as String?;
+
+    String status;
+    Color color;
+    if (blocked) {
+      status = 'Blocked';
+      color = TacticalTheme.triageRed;
+    } else if (syncing) {
+      status = 'Syncing…';
+      color = TacticalTheme.primary;
+    } else if (lastSync != null) {
+      status = 'Synced ${formatAge(DateTime.now().toUtc().difference(DateTime.parse(lastSync).toUtc()))}';
+      color = TacticalTheme.triageGreen;
+    } else if (known || auto) {
+      status = near == null ? 'Not in range' : 'Connecting…';
+      color = TacticalTheme.triageYellow;
+    } else {
+      status = 'Not allowed (auto-connect off)';
+      color = TacticalTheme.textMuted;
+    }
+
+    final routes = [
+      if (viaWifi) 'Wi-Fi',
+      if (viaBle) 'Bluetooth',
+    ];
     return Card(
+      key: Key('device_$nodeId'),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Icon(revoked ? Icons.block : Icons.verified_user, color: revoked ? TacticalTheme.triageRed : TacticalTheme.triageGreen),
+            Icon(near == null ? Icons.phonelink_off : Icons.phone_android, color: color),
             const SizedBox(width: 8),
             Expanded(child: Text(shortNodeId(nodeId), style: const TextStyle(fontWeight: FontWeight.bold))),
-            Text(revoked ? 'REVOKED' : 'PAIRED', style: TextStyle(color: revoked ? TacticalTheme.triageRed : TacticalTheme.triageGreen, fontSize: 11)),
+            Text(status, style: TextStyle(color: color, fontSize: 12)),
           ]),
-          Text('$address • ${pinned ? 'identity key pinned' : 'legacy peer (re-pair after restart)'}',
-              style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
-          Text('Last sync: ${p['last_sync_utc'] == null ? 'never' : formatUtcDateTime(p['last_sync_utc'] as String)}'
-              '${(p['retry_count'] as int? ?? 0) > 0 ? ' • ${p['retry_count']} failed attempts' : ''}',
-              style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
+          Text(
+            [
+              if (near != null) 'In range${near.rssi != null ? ' (${near.rssi} dBm)' : ''}',
+              if (routes.isNotEmpty) 'via ${routes.join(' / ')}',
+              if ((row?['retry_count'] as int? ?? 0) > 0) '${row!['retry_count']} failed attempts',
+            ].join(' • '),
+            style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11),
+          ),
           Wrap(spacing: 4, children: [
-            if (!revoked)
+            if (!blocked && (known || auto))
               TextButton(
-                onPressed: _busyPeer != null ? null : () => _sync(nodeId, address),
-                child: Text(_busyPeer == nodeId ? 'SYNCING…' : 'SYNC NOW'),
+                onPressed: syncing || AppSettings().mode == DutyMode.dormant ? null : () => _net.syncNow(nodeId),
+                child: const Text('SYNC NOW'),
               ),
-            if (!revoked)
+            if (!blocked && !known && !auto && near != null)
+              TextButton(onPressed: () => _net.allowAndConnect(nodeId), child: const Text('ALLOW & CONNECT')),
+            if (!blocked)
               TextButton(
-                onPressed: () => _confirm('Revoke ${shortNodeId(nodeId)}?',
-                    'The device can no longer sync with this phone. Its open sessions are closed immediately.',
-                    () => _lan.revokePeer(nodeId)),
-                child: const Text('REVOKE', style: TextStyle(color: TacticalTheme.triageRed)),
-              ),
-            TextButton(
-              onPressed: () => _confirm('Remove ${shortNodeId(nodeId)}?',
-                  'The pairing is deleted. Records already received from it are kept.', () => _lan.removePeer(nodeId)),
-              child: const Text('REMOVE'),
-            ),
+                onPressed: () async {
+                  if (await _confirm('Block ${shortNodeId(nodeId)}?',
+                      'This phone stops sending records to it and refuses its connections. Records already received are kept.')) {
+                    await _lan.blockPeer(nodeId);
+                  }
+                },
+                child: const Text('BLOCK', style: TextStyle(color: TacticalTheme.triageRed)),
+              )
+            else
+              TextButton(onPressed: () => _lan.unblockPeer(nodeId), child: const Text('UNBLOCK')),
           ]),
         ]),
       ),
     );
   }
 
-  static String _bleLabel(BleStartStatus? s) => switch (s) {
-        BleStartStatus.started => 'scanning',
-        BleStartStatus.bluetoothOff => 'Bluetooth is off',
-        BleStartStatus.permissionDenied => 'permission needed',
-        BleStartStatus.unsupported => 'not supported on this device',
-        BleStartStatus.unavailable => 'unavailable',
-        null => 'not started',
-      };
+  Widget _logTile(SyncLogEntry e) => ListTile(
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(
+          e.transport == 'BLUETOOTH' ? Icons.bluetooth : (e.transport == 'WIFI' ? Icons.wifi : Icons.help_outline),
+          color: e.success ? TacticalTheme.triageGreen : TacticalTheme.triageRed,
+          size: 18,
+        ),
+        title: Text(
+          '${shortNodeId(e.peerNodeId)}: ${e.success ? '${e.sent} sent, ${e.received} received${e.rejected > 0 ? ', ${e.rejected} rejected' : ''}' : 'failed'}',
+          style: const TextStyle(fontSize: 12),
+        ),
+        subtitle: Text(
+          '${e.time.hour.toString().padLeft(2, '0')}:${e.time.minute.toString().padLeft(2, '0')}:${e.time.second.toString().padLeft(2, '0')}'
+          '${e.success ? '' : ' • ${e.message ?? ''}'}',
+          style: const TextStyle(fontSize: 11),
+        ),
+      );
+
+  static String _bleLabel(BleStartStatus? s, CapabilityState? perm) {
+    if (perm != null && perm != CapabilityState.granted && perm != CapabilityState.unavailable) return 'permission needed';
+    return switch (s) {
+      BleStartStatus.started => 'on, scanning and advertising',
+      BleStartStatus.bluetoothOff => 'turned off on this phone',
+      BleStartStatus.permissionDenied => 'permission needed',
+      BleStartStatus.unsupported => 'not supported on this phone',
+      BleStartStatus.unavailable => 'unavailable',
+      null => 'not started',
+    };
+  }
 }

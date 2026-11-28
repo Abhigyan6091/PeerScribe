@@ -157,17 +157,26 @@ void main() {
     expect((await b.patient(p))!.vitals.single['heart_rate'], 110);
   });
 
-  test('unauthorized devices cannot exchange data (PS-002)', () async {
-    await a.repo.createPatient(factory: a.factory);
+  test('no code needed: two phones connect and sync automatically on first contact', () async {
+    final pa = await a.repo.createPatient(factory: a.factory);
+    final pb = await b.repo.createPatient(factory: b.factory);
+    final r = await a.lan.syncWithPeer(b.address); // no pairing code at all
+    expect(r.success, isTrue, reason: r.errorMessage);
+    expect(await b.patient(pa), isNotNull);
+    expect(await a.patient(pb), isNotNull);
+    // Both sides pinned each other's identity key (trust on first use).
+    expect((await a.db.getPeer(b.identity.nodeId))!['identity_public_key'], b.identity.publicKeyBase64);
+    expect((await b.db.getPeer(a.identity.nodeId))!['identity_public_key'], a.identity.publicKeyBase64);
+  });
 
-    // No pairing code -> refused before any network exchange.
+  test('unknown devices are refused when auto-connect is off, unless allowed (PS-002)', () async {
+    await a.repo.createPatient(factory: a.factory);
+    b.lan.autoAccept = () => false;
+
     final r1 = await a.lan.syncWithPeer(b.address);
     expect(r1.success, isFalse);
-    expect(await b.db.getEventCount(), 0);
-
-    // Expected peer id that is not authorized -> refused.
-    final r2 = await a.lan.syncWithPeer(b.address, expectedPeerNodeId: b.identity.nodeId);
-    expect(r2.success, isFalse);
+    expect(r1.errorMessage, contains('Auto-connect is off'));
+    expect(await b.db.getEventCount(), 0, reason: 'nothing from A reached B');
 
     // Direct bundle POST without a session -> 401.
     final client = HttpClient();
@@ -178,7 +187,20 @@ void main() {
     expect(res.statusCode, HttpStatus.unauthorized);
     client.close();
 
-    // Wrong code -> 401, then lockout after repeated failures.
+    // B's user explicitly allows A -> A can connect.
+    await b.lan.allowPeer(a.identity.nodeId);
+    final r2 = await a.lan.syncWithPeer(b.address);
+    expect(r2.success, isTrue, reason: r2.errorMessage);
+  });
+
+  test('a client with auto-connect off does not connect to unknown devices either', () async {
+    a.lan.autoAccept = () => false;
+    final r = await a.lan.syncWithPeer(b.address);
+    expect(r.success, isFalse);
+    expect(await a.db.getPeer(b.identity.nodeId), anyOf(isNull, predicate((Map p) => p['pairing_status'] != 'PAIRED')));
+  });
+
+  test('legacy (desktop) pairing code: wrong code x3 then lockout', () async {
     b.lan.generatePairingCode();
     final codes = <int>[];
     for (var i = 0; i < 4; i++) {
@@ -191,7 +213,6 @@ void main() {
     }
     expect(codes.take(3), everyElement(HttpStatus.unauthorized));
     expect(codes.last, HttpStatus.tooManyRequests);
-    expect(await b.db.getEventCount(), 0);
   });
 
   test('pairing codes are on-demand, single-use, expire, and a second device can pair later (PS-012)', () async {
@@ -226,25 +247,34 @@ void main() {
     expect(creds['identityPinned'], isTrue);
   });
 
-  test('revoking or removing a device blocks all further sync, including live sessions (PS-025)', () async {
+  test('blocking a device stops all sync, including live sessions; unblocking restores it (PS-025)', () async {
     final p = await a.repo.createPatient(factory: a.factory);
-    expect((await pairAndSync(a, b)).success, isTrue);
+    expect((await a.lan.syncWithPeer(b.address)).success, isTrue);
 
-    await b.lan.revokePeer(a.identity.nodeId);
+    await b.lan.blockPeer(a.identity.nodeId);
     await a.factory.record(entityId: p, eventType: 'VITALS_RECORDED', payload: {'heart_rate': 99});
     final r1 = await a.lan.syncWithPeer(b.address, expectedPeerNodeId: b.identity.nodeId);
-    expect(r1.success, isFalse, reason: 'live session must be rejected after revocation');
+    expect(r1.success, isFalse, reason: 'live session must be rejected after blocking');
     expect((await b.patient(p))!.vitals, isEmpty);
 
-    // Reconnect attempt (fresh reauth) is also refused.
+    // A fresh connection attempt is refused too, even with auto-connect on.
     a.lan.clearClientSessions();
     final r2 = await a.lan.syncWithPeer(b.address, expectedPeerNodeId: b.identity.nodeId);
     expect(r2.success, isFalse);
-
-    await b.lan.removePeer(a.identity.nodeId);
-    final r3 = await a.lan.syncWithPeer(b.address, expectedPeerNodeId: b.identity.nodeId);
-    expect(r3.success, isFalse);
+    expect(r2.errorMessage, contains('blocked'));
     expect((await b.patient(p))!.vitals, isEmpty);
+
+    await b.lan.unblockPeer(a.identity.nodeId);
+    final r3 = await a.lan.syncWithPeer(b.address, expectedPeerNodeId: b.identity.nodeId);
+    expect(r3.success, isTrue, reason: r3.errorMessage);
+    expect((await b.patient(p))!.vitals.single['heart_rate'], 99);
+  });
+
+  test('a device blocked locally is never contacted', () async {
+    await a.lan.blockPeer(b.identity.nodeId);
+    final r = await a.lan.syncWithPeer(b.address, expectedPeerNodeId: b.identity.nodeId);
+    expect(r.success, isFalse);
+    expect(await b.db.getPeer(a.identity.nodeId), isNull, reason: 'B never heard from A');
   });
 
   test('forged, tampered and unsigned relayed events are rejected and never acknowledged (PS-011)', () async {

@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
@@ -60,11 +61,13 @@ class MainActivity : FlutterActivity() {
         private const val LOCATION_CHANNEL = "com.peerscribe.mesh/location"
         private const val NET_CHANNEL = "com.peerscribe.mesh/net"
         private const val SERVICE_CHANNEL = "com.peerscribe.mesh/service"
+        private const val LINK_CHANNEL = "com.peerscribe.mesh/blelink"
         private val CHARACTERISTIC_UUID: UUID = UUID.fromString("00005054-0000-1000-8000-00805F9B34FB")
         private const val MAX_BEACON_BYTES = 512
     }
 
     private var bleChannel: MethodChannel? = null
+    private var link: BleLinkBridge? = null
 
     private var bluetoothManager: BluetoothManager? = null
     private val bluetoothAdapter: BluetoothAdapter? get() = bluetoothManager?.adapter
@@ -144,6 +147,11 @@ class MainActivity : FlutterActivity() {
                 "getSdkInt" -> result.success(Build.VERSION.SDK_INT)
                 else -> result.notImplemented()
             }
+        }
+
+        val linkChannel = MethodChannel(messenger, LINK_CHANNEL)
+        link = BleLinkBridge(applicationContext, bluetoothManager, linkChannel, mainHandler).also { bridge ->
+            linkChannel.setMethodCallHandler { call, result -> bridge.handle(call, result) }
         }
 
         MethodChannel(messenger, SERVICE_CHANNEL).setMethodCallHandler { call, result ->
@@ -238,6 +246,43 @@ class MainActivity : FlutterActivity() {
                         gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, chunk)
                     } catch (_: SecurityException) {}
                 }
+
+                // --- data link (BleLinkBridge) ---
+                override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                    link?.onServerConnectionStateChange(device, newState)
+                }
+
+                override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+                    link?.onServerMtuChanged(device, mtu)
+                }
+
+                override fun onCharacteristicWriteRequest(
+                    device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic?,
+                    preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?
+                ) {
+                    val handled = link?.onServerWrite(device, requestId, characteristic, responseNeeded, offset, value) == true
+                    if (!handled && responseNeeded) {
+                        try {
+                            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+                        } catch (_: SecurityException) {}
+                    }
+                }
+
+                override fun onDescriptorWriteRequest(
+                    device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor?,
+                    preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?
+                ) {
+                    val handled = link?.onServerDescriptorWrite(device, requestId, descriptor, responseNeeded, offset, value) == true
+                    if (!handled && responseNeeded) {
+                        try {
+                            gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null)
+                        } catch (_: SecurityException) {}
+                    }
+                }
+
+                override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+                    link?.onServerNotificationSent(device, status)
+                }
             })
             val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
             service.addCharacteristic(
@@ -247,8 +292,10 @@ class MainActivity : FlutterActivity() {
                     BluetoothGattCharacteristic.PERMISSION_READ
                 )
             )
+            link?.addServerCharacteristics(service)
             server?.addService(service)
             gattServer = server
+            link?.server = server
         } catch (_: SecurityException) {
         } catch (e: Exception) {
             Log.w(TAG, "GATT server error: ${e.javaClass.simpleName}")
@@ -281,6 +328,8 @@ class MainActivity : FlutterActivity() {
                     val last = processedPeers[device.address] ?: 0L
                     if (now - last < 15000L) return // at most one GATT read per device / 15 s
                     processedPeers[device.address] = now
+                    // While a data link to this device is open, its beacon is already known.
+                    if (link?.isClientConnected(device.address) == true) return
                     readBeacon(device, scanResult.rssi)
                 }
                 override fun onScanFailed(errorCode: Int) {
@@ -330,7 +379,10 @@ class MainActivity : FlutterActivity() {
                     if (status == BluetoothGatt.GATT_SUCCESS && value != null && value.isNotEmpty() && value.size <= MAX_BEACON_BYTES) {
                         val text = String(value, StandardCharsets.UTF_8)
                         mainHandler.post {
-                            bleChannel?.invokeMethod("onDeviceDiscovered", mapOf("payload" to text, "rssi" to rssi))
+                            bleChannel?.invokeMethod(
+                                "onDeviceDiscovered",
+                                mapOf("payload" to text, "rssi" to rssi, "device" to device.address)
+                            )
                         }
                     }
                     try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
@@ -435,6 +487,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        link?.shutdown()
         stopAdvertising()
         stopScanning()
         releaseMulticastLock()

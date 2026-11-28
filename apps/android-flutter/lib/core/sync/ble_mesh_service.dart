@@ -6,24 +6,29 @@ import 'mdns_discovery_service.dart';
 /// A responder seen via a BLE beacon.
 class DiscoveredBlePeer {
   final String nodeId;
-  final String ipAddress;
+  final List<String> ipAddresses; // Wi-Fi / hotspot addresses only (may be empty)
   final int port;
   final int rssi;
+  final String? bleAddress; // Bluetooth device address, for the GATT data link
   final DateTime lastSeen;
 
   DiscoveredBlePeer({
     required this.nodeId,
-    required this.ipAddress,
+    required this.ipAddresses,
     required this.port,
     required this.rssi,
+    this.bleAddress,
     required this.lastSeen,
   });
 
+  String get ipAddress => ipAddresses.isEmpty ? '' : ipAddresses.first;
+
   Map<String, dynamic> toJson() => {
         'nodeId': nodeId,
-        'ipAddress': ipAddress,
+        'ipAddresses': ipAddresses,
         'port': port,
         'rssi': rssi,
+        'bleAddress': bleAddress,
         'lastSeen': lastSeen.toIso8601String(),
       };
 }
@@ -47,13 +52,11 @@ BleStartStatus _parseStatus(Object? raw) {
   }
 }
 
-/// BLE **discovery** of nearby PeerScribe devices (service UUID 0x5053).
+/// BLE discovery of nearby PeerScribe devices (service UUID 0x5053).
 ///
-/// Scope (PS-015): BLE is used only to find nearby devices and learn the IP address/port at
-/// which they can be reached. Clinical data is never carried over BLE; it is exchanged over the
-/// authenticated LAN channel (Wi-Fi or hotspot). The beacon contains no secrets (PS-001), and
-/// discovering a beacon never triggers synchronization by itself (PS-002): the network
-/// controller syncs only with peers already authorized on this device.
+/// The beacon (readable GATT characteristic) carries no secrets: node id, port and the
+/// device's Wi-Fi/hotspot addresses. Clinical data travels either over Wi-Fi/hotspot (HTTP) or
+/// over the BLE GATT data link (see ble_link.dart); the network controller decides.
 class BleMeshService {
   static final BleMeshService _instance = BleMeshService._internal();
   factory BleMeshService() => _instance;
@@ -84,8 +87,8 @@ class BleMeshService {
   bool get isScanning => _isScanning;
 
   /// Builds the beacon payload. Exposed for tests: it must never contain secrets.
-  static String buildBeaconPayload({required String nodeId, required int port, required String ipAddress}) =>
-      jsonEncode({'v': 2, 'id': nodeId, 'p': port, 'ip': ipAddress});
+  static String buildBeaconPayload({required String nodeId, required int port, List<String> ipAddresses = const []}) =>
+      jsonEncode({'v': 3, 'id': nodeId, 'p': port, 'ips': ipAddresses.take(3).toList()});
 
   void _installHandler() {
     if (_handlerInstalled) return;
@@ -95,7 +98,7 @@ class BleMeshService {
         final args = Map<dynamic, dynamic>.from(call.arguments as Map);
         final raw = args['payload'] as String?;
         final rssi = (args['rssi'] as num?)?.toInt() ?? -100;
-        if (raw != null) handleBeacon(raw, rssi);
+        if (raw != null) handleBeacon(raw, rssi, bleAddress: args['device'] as String?);
       } else if (call.method == 'onAdapterStateChanged') {
         final state = call.arguments?.toString() ?? 'UNKNOWN';
         if (state == 'OFF') {
@@ -107,12 +110,12 @@ class BleMeshService {
     });
   }
 
-  Future<BleStartStatus> startAdvertising({required String localNodeId, required int port, required String ipAddress}) async {
+  Future<BleStartStatus> startAdvertising({required String localNodeId, required int port, List<String> ipAddresses = const []}) async {
     _installHandler();
     try {
       final res = await _bleChannel.invokeMethod('startAdvertising', {
         'serviceUuid': serviceUuid,
-        'payload': buildBeaconPayload(nodeId: localNodeId, port: port, ipAddress: ipAddress),
+        'payload': buildBeaconPayload(nodeId: localNodeId, port: port, ipAddresses: ipAddresses),
       });
       lastAdvertiseStatus = _parseStatus(res);
     } on MissingPluginException {
@@ -144,19 +147,19 @@ class BleMeshService {
     return lastScanStatus!;
   }
 
-  /// Parses one beacon. Malformed or secret-bearing legacy beacons are accepted only for their
-  /// address fields; any `pin` they carry is ignored.
-  void handleBeacon(String rawPayload, int rssi) {
+  /// Parses one beacon (v3 `ips` list, or v2 single `ip`). Any legacy `pin` field is ignored.
+  void handleBeacon(String rawPayload, int rssi, {String? bleAddress}) {
     try {
       final data = jsonDecode(rawPayload) as Map<String, dynamic>;
       final peerId = data['id'];
       if (peerId is! String || peerId.isEmpty) return;
-      final ip = data['ip'] as String? ?? '';
+      final ips = <String>[
+        ...((data['ips'] as List?)?.whereType<String>() ?? const <String>[]),
+        if (data['ip'] is String) data['ip'] as String,
+      ].where((ip) => ip.isNotEmpty && ip != '127.0.0.1').toSet().toList();
       final port = (data['p'] as num?)?.toInt() ?? 4322;
-      if (ip.isEmpty || ip == '127.0.0.1') {
-        // A peer with no reachable IP cannot be synced with; still show it as seen.
-      }
-      final peer = DiscoveredBlePeer(nodeId: peerId, ipAddress: ip, port: port, rssi: rssi, lastSeen: DateTime.now());
+      final peer = DiscoveredBlePeer(
+          nodeId: peerId, ipAddresses: ips, port: port, rssi: rssi, bleAddress: bleAddress, lastSeen: DateTime.now());
       _discoveredPeers[peerId] = peer;
       _peersController.add(discoveredPeers);
       _sightings.add(peer);
@@ -164,11 +167,13 @@ class BleMeshService {
       MdnsDiscoveryService().registerPeer(DiscoveredPeer(
         nodeId: peerId,
         platform: 'ble-responder',
-        ipAddress: ip,
+        ipAddress: ips.isEmpty ? '' : ips.first,
         port: port,
         role: 'unknown',
         medium: 'BLE',
         lastSeen: DateTime.now(),
+        bleAddress: bleAddress,
+        rssi: rssi,
       ));
     } catch (_) {}
   }

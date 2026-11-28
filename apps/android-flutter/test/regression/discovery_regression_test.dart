@@ -41,7 +41,8 @@ void main() {
     } catch (_) {}
   });
 
-  test('a beacon from an unknown device causes zero outbound requests; outbox untouched', () async {
+  test('with auto-connect OFF, a beacon from an unknown device causes zero outbound requests', () async {
+    AppSettings().resetForTest(mode: DutyMode.field, autoConnect: false);
     await PatientRepository().createPatient();
     final rogue = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final hits = <String>[];
@@ -90,6 +91,35 @@ void main() {
       expect(r.success, isTrue, reason: r.errorMessage);
       expect(await dbB.getEventsForPatient(p), isNotEmpty);
     } finally {
+      await b.stopServer();
+      await dbB.close();
+    }
+  });
+
+  test('auto-connect ON: a never-seen PeerScribe phone is connected and synced automatically, no code', () async {
+    final dbB = DatabaseHelper.atPath('${tmp.path}${Platform.pathSeparator}stranger_b.db');
+    await dbB.initDatabase();
+    final idB = NodeIdentity.isolated();
+    await idB.init(store: InMemoryIdentityKeyStore());
+    final b = LanSyncService.isolated(db: dbB, identity: idB);
+    final portB = await b.startServer(port: 0);
+    final ips = await LanSyncService().getLocalIpAddresses();
+    if (ips.isEmpty) {
+      markTestSkipped('No Wi-Fi/Ethernet IPv4 interface on this host');
+      return;
+    }
+    NetworkController().tieBreakWait = Duration.zero;
+    try {
+      final p = await PatientRepository().createPatient();
+      final done = NetworkController().syncResults.firstWhere((r) => r.peerNodeId == idB.nodeId);
+      BleMeshService().handleBeacon(jsonEncode({'v': 3, 'id': idB.nodeId, 'p': portB, 'ips': [ips.first]}), -50);
+      final r = await done.timeout(const Duration(seconds: 15));
+      expect(r.success, isTrue, reason: r.errorMessage);
+      expect(r.transport, 'WIFI');
+      expect(await dbB.getEventsForPatient(p), isNotEmpty);
+      expect(NetworkController().syncLog.first.success, isTrue);
+    } finally {
+      NetworkController().tieBreakWait = const Duration(seconds: 25);
       await b.stopServer();
       await dbB.close();
     }

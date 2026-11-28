@@ -14,6 +14,8 @@ class DiscoveredPeer {
   final String? pairingPin;
   final String medium; // 'mDNS' | 'UDP_BROADCAST' | 'BLE'
   final DateTime lastSeen;
+  final String? bleAddress;
+  final int? rssi;
 
   DiscoveredPeer({
     required this.nodeId,
@@ -25,6 +27,8 @@ class DiscoveredPeer {
     this.pairingPin,
     this.medium = 'mDNS',
     required this.lastSeen,
+    this.bleAddress,
+    this.rssi,
   });
 
   String get endpoint => 'http://$ipAddress:$port';
@@ -46,9 +50,8 @@ class DiscoveredPeer {
     return DiscoveredPeer(
       nodeId: json['nodeId']?.toString() ?? 'node_unknown',
       platform: json['platform']?.toString() ?? 'android',
-      ipAddress: (json['ip'] != null && json['ip'].toString().isNotEmpty && json['ip'] != '127.0.0.1')
-          ? json['ip'].toString()
-          : sourceAddress,
+      // The datagram's source address is the one that actually reached us.
+      ipAddress: sourceAddress,
       port: (json['port'] as num?)?.toInt() ?? 4322,
       role: json['role']?.toString() ?? 'medicalResponder',
       requiresPairing: json['requiresPairing'] != false,
@@ -210,10 +213,7 @@ class MdnsDiscoveryService {
       if (type == 'PEERSCRIBE_MDNS_ANNOUNCE' || type == 'PEERSCRIBE_DISCOVERY') {
         final sourceIp = datagram.address.address;
         final peer = DiscoveredPeer.fromJson(json, sourceIp, medium: medium);
-
-        // Update registry
-        _discoveredPeers[peer.nodeId] = peer;
-        _peersController.add(discoveredPeers);
+        registerPeer(peer);
       }
     } catch (_) {
       // Ignore malformed or foreign packets on shared ports
@@ -294,8 +294,28 @@ class MdnsDiscoveryService {
 
   /// Injects a peer (e.g. from BLE or manual IP probe).
   void registerPeer(DiscoveredPeer peer) {
-    _discoveredPeers[peer.nodeId] = peer;
+    _discoveredPeers[peer.nodeId] = _merge(_discoveredPeers[peer.nodeId], peer);
     _peersController.add(discoveredPeers);
+  }
+
+  /// Keeps the best-known Wi-Fi address and Bluetooth address when a device is seen over
+  /// several media.
+  static DiscoveredPeer _merge(DiscoveredPeer? old, DiscoveredPeer n) {
+    if (old == null) return n;
+    return DiscoveredPeer(
+      nodeId: n.nodeId,
+      platform: n.platform,
+      ipAddress: n.ipAddress.isNotEmpty ? n.ipAddress : old.ipAddress,
+      port: n.ipAddress.isNotEmpty ? n.port : old.port,
+      role: n.role,
+      requiresPairing: n.requiresPairing,
+      medium: (old.medium != n.medium && old.lastSeen.isAfter(DateTime.now().subtract(const Duration(seconds: 45))))
+          ? 'BLE+WIFI'
+          : n.medium,
+      lastSeen: n.lastSeen,
+      bleAddress: n.bleAddress ?? old.bleAddress,
+      rssi: n.rssi ?? old.rssi,
+    );
   }
 
   Future<void> stop() async {

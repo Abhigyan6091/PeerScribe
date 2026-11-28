@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.1 — 2026-11-28 (after the first two-phone field test)
+
+### Fixed
+- **Phones advertised their mobile-data address.** That address can't be reached from nearby phones, which caused "Could not reach the device" in the field. Only Wi-Fi/hotspot/Ethernet addresses are now advertised, and UDP discovery uses the sender's real source address.
+- **Red crash screen (`_dependents.isEmpty`)** when closing dialogs. Dialogs now own and dispose their text controllers.
+- **Dropped Bluetooth link mid-transfer.** It now fails the sync cleanly and keeps the outbox, instead of raising an unhandled error.
+
+### Changed (requested)
+- **No pairing codes between phones.** Nearby PeerScribe phones connect automatically. Each side proves possession of its Ed25519 device key, and the key is pinned on first contact, so the same node ID can't later be impersonated.
+  - New settings: **Auto-connect** (default on), **Block/Unblock**, and **Allow & connect** for when auto-connect is off.
+  - The legacy code pairing remains only for desktop 1.1.x.
+- **Clinical data can now travel over Bluetooth.** A new BLE GATT data link (request `0x5055`, response `0x5056`) carries 9-byte-header framing, MTU up to 517, one outstanding request per device and paged bundles (60 events / 150 KB).
+  - Wi-Fi/hotspot is used when both phones share a network; otherwise Bluetooth.
+- **Devices & Sync screen** shows this phone's Wi-Fi/Bluetooth state, nearby and known devices with their route, and a sync log with sent/received counts and Bluetooth frame/byte counters.
+- **SQLite schema v3:** `peers.ble_address`.
+
+### Security note
+With auto-connect on, any phone running PeerScribe within range receives the casualty records. This reverses the v1.2.0 decision for PS-002, at the product owner's request. Events remain signed and verified, bundles stay AES-256-GCM encrypted, and blocking is enforced on live sessions.
+
 ## 1.2.0 — 2026-11-28 (stabilization release, research prototype)
 
 Fixes the 40 findings of the v1.1.3 QA audit (`qa-report/bug-report.md`); per-bug status is in `qa-report/fixed-bugs.md` and `qa-report/remaining-bugs.md`.

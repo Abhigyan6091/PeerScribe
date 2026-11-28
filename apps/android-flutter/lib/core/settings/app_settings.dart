@@ -17,10 +17,16 @@ class AppSettings {
 
   static const _kRole = 'responder_role_v1';
   static const _kMode = 'duty_mode_v1';
+  static const _kAuto = 'auto_connect_v1';
 
   ResponderRole _role = ResponderRole.medicalResponder;
   DutyMode _mode = DutyMode.field;
+  bool _autoConnect = true;
   bool _loaded = false;
+
+  /// Connect and sync automatically with nearby PeerScribe devices (no pairing codes).
+  /// When off, only devices already known or explicitly allowed can connect.
+  bool get autoConnect => _autoConnect;
 
   ResponderRole get role => _role;
   DutyMode get mode => _mode;
@@ -33,6 +39,7 @@ class AppSettings {
       _role = roleFromWire(p.getString(_kRole)) ?? ResponderRole.medicalResponder;
       final m = p.getString(_kMode);
       _mode = DutyMode.values.firstWhere((d) => d.name == m, orElse: () => DutyMode.field);
+      _autoConnect = p.getBool(_kAuto) ?? true;
     } catch (_) {
       // Host tests without the plugin keep defaults.
     }
@@ -55,10 +62,19 @@ class AppSettings {
     } catch (_) {}
   }
 
+  Future<void> setAutoConnect(bool v) async {
+    _autoConnect = v;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool(_kAuto, v);
+    } catch (_) {}
+  }
+
   /// Test hook: forget cached values.
-  void resetForTest({ResponderRole role = ResponderRole.medicalResponder, DutyMode mode = DutyMode.field}) {
+  void resetForTest({ResponderRole role = ResponderRole.medicalResponder, DutyMode mode = DutyMode.field, bool autoConnect = true}) {
     _role = role;
     _mode = mode;
+    _autoConnect = autoConnect;
     _loaded = true;
   }
 }

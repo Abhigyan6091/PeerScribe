@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../identity/node_identity.dart';
 import '../settings/app_settings.dart';
 import '../storage/database_helper.dart';
+import 'ble_link.dart';
 import 'ble_mesh_service.dart';
 import 'lan_sync_service.dart';
 import 'mdns_discovery_service.dart';
@@ -28,13 +29,40 @@ class NetworkStatus {
   });
 }
 
-/// Owns every radio/network component and the store-and-forward retry loop.
+/// One sync attempt, for the on-screen sync log.
+class SyncLogEntry {
+  final DateTime time;
+  final String peerNodeId;
+  final String transport;
+  final bool success;
+  final int sent;
+  final int received;
+  final int rejected;
+  final String? message;
+  SyncLogEntry(this.time, this.peerNodeId, this.transport, this.success, this.sent, this.received, this.rejected, this.message);
+}
+
+class _Sighting {
+  List<String> ips;
+  int port;
+  String? ble;
+  DateTime lastSeen;
+  final DateTime firstSeen;
+  _Sighting(this.ips, this.port, this.ble, this.lastSeen) : firstSeen = lastSeen;
+}
+
+bool sameSubnet24(String a, String b) {
+  final pa = a.split('.'), pb = b.split('.');
+  return pa.length == 4 && pb.length == 4 && pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2];
+}
+
+/// Owns every radio/network component and the automatic sync loop.
 ///
-/// * FIELD / EMERGENCY: HTTP server, UDP discovery, BLE beacon + scan, sync scheduler and the
-///   Android foreground service run.
-/// * DORMANT: all of the above are stopped and sessions dropped (PS-026).
-/// * Sync is attempted only with authorized peers (PS-002), when they are seen on the network
-///   or on a timer, with exponential backoff and jitter after failures (PS-024).
+/// * FIELD / EMERGENCY: HTTP server, UDP discovery, BLE beacon + scan + GATT data link, the sync
+///   scheduler and the Android foreground service run.
+/// * DORMANT: everything is stopped and sessions are dropped.
+/// * Devices are connected automatically (no codes) while auto-connect is on; blocked devices
+///   never. Transport per attempt: Wi-Fi/hotspot when reachable, otherwise Bluetooth.
 class NetworkController {
   static final NetworkController _instance = NetworkController._internal();
   factory NetworkController() => _instance;
@@ -43,12 +71,19 @@ class NetworkController {
   static const MethodChannel _serviceChannel = MethodChannel('com.peerscribe.mesh/service');
   static const Duration tickInterval = Duration(seconds: 20);
   static const Duration baseBackoff = Duration(seconds: 15);
-  static const Duration maxBackoff = Duration(minutes: 15);
-  static const Duration idlePullInterval = Duration(minutes: 2);
+  static const Duration maxBackoff = Duration(minutes: 5);
+  static const Duration idlePullInterval = Duration(minutes: 1);
+  /// How long the higher-id phone waits for the lower-id phone to dial first.
+  Duration tieBreakWait = const Duration(seconds: 25);
 
   final LanSyncService _lan = LanSyncService();
   final DatabaseHelper _db = DatabaseHelper();
   final _random = Random();
+
+  /// Overridable for tests.
+  BleLink Function() bleLinkFactory = () => BleLink(MethodChannelBleLinkPlatform());
+  BleLink? _ble;
+  BleLink? get bleLink => _ble;
 
   bool _running = false;
   bool _ticking = false;
@@ -57,6 +92,8 @@ class NetworkController {
   List<String> _localIps = const [];
   String? _lastEvent;
   final Set<String> _inFlight = {};
+  final Map<String, _Sighting> _sightings = {};
+  final List<SyncLogEntry> _log = [];
 
   final _statusController = StreamController<NetworkStatus>.broadcast();
   Stream<NetworkStatus> get statusStream => _statusController.stream;
@@ -65,6 +102,8 @@ class NetworkController {
 
   bool get isRunning => _running;
   List<String> get localIps => _localIps;
+  List<SyncLogEntry> get syncLog => List.unmodifiable(_log.reversed);
+  bool isSyncing(String nodeId) => _inFlight.contains(nodeId);
 
   NetworkStatus get status => NetworkStatus(
         running: _running,
@@ -80,7 +119,6 @@ class NetworkController {
     _statusController.add(status);
   }
 
-  /// Applies the current duty mode: starts or stops everything accordingly.
   Future<void> applyMode() async {
     if (AppSettings().mode == DutyMode.dormant) {
       await stop();
@@ -97,17 +135,23 @@ class NetworkController {
     if (!NodeIdentity().isInitialized) return;
     _running = true;
     await _lan.startServer(port: _lan.port);
+    _ble ??= bleLinkFactory();
+    _lan.attachBleLink(_ble!);
     await _refreshDiscovery(force: true);
 
-    _subs.add(BleMeshService().sightings.listen((p) => _onPeerSeen(p.nodeId, p.ipAddress, p.port, 'BLE')));
+    _subs.add(BleMeshService().sightings.listen((p) => onPeerSeen(p.nodeId, p.ipAddresses, p.port, p.bleAddress, 'BLE')));
     _subs.add(MdnsDiscoveryService().peersStream.listen((peers) {
       for (final p in peers) {
-        if (p.medium != 'BLE') _onPeerSeen(p.nodeId, p.ipAddress, p.port, p.medium);
+        if (p.medium == 'BLE') continue;
+        onPeerSeen(p.nodeId, p.ipAddress.isEmpty ? const [] : [p.ipAddress], p.port, null, p.medium);
       }
     }));
     _subs.add(BleMeshService().adapterState.listen((s) {
       if (s == 'ON' && _running) _refreshDiscovery(force: true);
       _emit('Bluetooth $s');
+    }));
+    _subs.add(_lan.incomingConnections.listen((e) {
+      _emit('${e['transport'] == 'BLUETOOTH' ? 'Bluetooth' : 'Wi-Fi'} connection from ${_short(e['peerNodeId'])}');
     }));
 
     try {
@@ -125,6 +169,7 @@ class NetworkController {
       await s.cancel();
     }
     _subs.clear();
+    _sightings.clear();
     await BleMeshService().stop();
     await MdnsDiscoveryService().stop();
     await _lan.stopServer();
@@ -142,45 +187,56 @@ class NetworkController {
     final changed = ips.join(',') != _localIps.join(',');
     _localIps = ips;
     if (changed || force) {
-      final ip = ips.isNotEmpty ? ips.first : '';
       await MdnsDiscoveryService().stop();
       await MdnsDiscoveryService().startDiscovery(localNodeId: _lan.nodeId, localPort: _lan.port, localIps: ips);
       await BleMeshService().stop();
-      await BleMeshService().startAdvertising(localNodeId: _lan.nodeId, port: _lan.port, ipAddress: ip);
+      await BleMeshService().startAdvertising(localNodeId: _lan.nodeId, port: _lan.port, ipAddresses: ips);
       await BleMeshService().startScanning();
-      _emit(changed ? 'Network address changed' : null);
+      _emit(changed ? (ips.isEmpty ? 'No Wi-Fi/hotspot: using Bluetooth' : 'Wi-Fi address ${ips.first}') : null);
     }
   }
 
-  Future<void> _onPeerSeen(String nodeId, String ip, int port, String medium) async {
-    if (!_running || ip.isEmpty || ip == '127.0.0.1') return;
+  /// A PeerScribe device was seen (Bluetooth beacon or Wi-Fi announcement). Public for tests.
+  Future<void> onPeerSeen(String nodeId, List<String> ips, int port, String? bleAddress, String medium) async {
+    if (!_running || nodeId == _lan.nodeId) return;
+    final now = DateTime.now();
+    final s = _sightings[nodeId];
+    final cleanIps = ips.where((ip) => ip.isNotEmpty && ip != '127.0.0.1').toList();
+    if (s == null) {
+      _sightings[nodeId] = _Sighting(cleanIps, port, bleAddress, now);
+    } else {
+      if (cleanIps.isNotEmpty) {
+        s.ips = cleanIps;
+        s.port = port;
+      }
+      s.ble = bleAddress ?? s.ble;
+      s.lastSeen = now;
+    }
     final peer = await _db.getPeer(nodeId);
-    if (peer == null || peer['node_id'] != nodeId) return; // unknown device: never auto-sync
-    if ((peer['revoked'] as int? ?? 0) != 0 || peer['pairing_status'] != 'PAIRED') return;
-    final moved = peer['address'] != ip || peer['port'] != port;
-    await _db.updatePeerFields(nodeId, {
-      'address': ip,
-      'port': port,
-      'medium': medium,
-      'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
-      if (moved) 'next_retry_utc': null,
-    });
-    final updated = Map<String, dynamic>.from(peer)
-      ..['address'] = ip
-      ..['port'] = port;
-    if (moved) updated['next_retry_utc'] = null;
-    await _maybeSync(updated, reason: 'seen via $medium');
+    final known = peer != null && peer['node_id'] == nodeId;
+    if (known && (peer['revoked'] as int? ?? 0) != 0) return; // blocked
+    if (known) {
+      await _db.updatePeerFields(nodeId, {
+        'last_seen_utc': now.toUtc().toIso8601String(),
+        if (bleAddress != null) 'ble_address': bleAddress,
+        if (cleanIps.isNotEmpty) 'address': cleanIps.first,
+        if (cleanIps.isNotEmpty) 'port': port,
+      });
+    }
+    await _maybeSync(nodeId, reason: 'seen via $medium');
   }
 
-  /// One scheduler pass. Public for tests.
   Future<void> tick() async {
     if (!_running || _ticking) return;
     _ticking = true;
     try {
       await _refreshDiscovery();
-      final peers = await _db.getPeers(includeRevoked: false);
-      for (final p in peers) {
-        await _maybeSync(Map<String, dynamic>.from(p), reason: 'scheduled');
+      final ids = <String>{
+        ...(await _db.getPeers(includeRevoked: false)).map((p) => p['node_id'] as String),
+        ..._sightings.keys,
+      };
+      for (final id in ids) {
+        await _maybeSync(id, reason: 'scheduled');
       }
     } finally {
       _ticking = false;
@@ -193,33 +249,105 @@ class NetworkController {
     return Duration(milliseconds: capped ~/ 2 + _random.nextInt(capped ~/ 2 + 1));
   }
 
-  Future<void> _maybeSync(Map<String, dynamic> peer, {required String reason}) async {
-    final nodeId = peer['node_id'] as String;
+  /// Ordered candidate transports for a peer: Wi-Fi (if on our local network and answering),
+  /// then Bluetooth.
+  Future<List<PeerTransport>> transportsFor(String nodeId, {bool probeWifi = true}) async {
+    final out = <PeerTransport>[];
+    final s = _sightings[nodeId];
+    final peer = await _db.getPeer(nodeId);
+    final ips = <String>{...?s?.ips, if (peer != null && (peer['address'] as String? ?? '').isNotEmpty) peer['address'] as String};
+    final port = s?.port ?? (peer?['port'] as int?) ?? defaultTacticalMobilePort;
+    if (_localIps.isNotEmpty) {
+      for (final ip in ips) {
+        if (!_localIps.any((mine) => sameSubnet24(mine, ip))) continue;
+        if (!probeWifi || await _lan.isReachable('$ip:$port')) {
+          out.add(HttpPeerTransport('$ip:$port'));
+          break;
+        }
+      }
+    }
+    final ble = s?.ble ?? peer?['ble_address'] as String?;
+    if (ble != null && _ble != null) out.add(BlePeerTransport(_ble!, ble));
+    return out;
+  }
+
+  Future<void> _maybeSync(String nodeId, {required String reason, bool force = false}) async {
     if (_inFlight.contains(nodeId)) return;
-    if (peer['pairing_status'] != 'PAIRED' || (peer['revoked'] as int? ?? 0) != 0) return;
-    final next = DateTime.tryParse(peer['next_retry_utc']?.toString() ?? '');
-    if (next != null && DateTime.now().toUtc().isBefore(next)) return;
-    final last = DateTime.tryParse(peer['last_sync_utc']?.toString() ?? '');
-    final outbox = await _db.getOutboxCount();
-    if (outbox == 0 && last != null && DateTime.now().toUtc().difference(last) < idlePullInterval) return;
+    final peer = await _db.getPeer(nodeId);
+    final known = peer != null && peer['node_id'] == nodeId;
+    if (known && (peer['revoked'] as int? ?? 0) != 0) return;
+    final authorized = known && (peer['pairing_status'] == 'PAIRED' || peer['pairing_status'] == 'ALLOWED');
+    if (!authorized && !AppSettings().autoConnect && !force) return;
+
+    if (!force) {
+      if (known) {
+        final next = DateTime.tryParse(peer['next_retry_utc']?.toString() ?? '');
+        if (next != null && DateTime.now().toUtc().isBefore(next)) return;
+        final last = DateTime.tryParse(peer['last_sync_utc']?.toString() ?? '');
+        final outbox = await _db.getOutboxCount();
+        if (outbox == 0 && last != null && DateTime.now().toUtc().difference(last) < idlePullInterval) return;
+      } else {
+        // First contact: only one side dials, to avoid two simultaneous handshakes.
+        final s = _sightings[nodeId];
+        final iGoFirst = _lan.nodeId.compareTo(nodeId) < 0;
+        if (!iGoFirst && s != null && DateTime.now().difference(s.firstSeen) < tieBreakWait) return;
+      }
+    }
 
     _inFlight.add(nodeId);
+    _emit();
     try {
-      final res = await _lan.syncWithPeer('${peer['address']}:${peer['port']}', expectedPeerNodeId: nodeId);
-      if (res.success) {
-        _emit('Synced with ${nodeId.substring(0, min(13, nodeId.length))}: '
-            '${res.eventsSent} sent, ${res.eventsReceived} received');
-      } else {
-        final failures = (peer['retry_count'] as int? ?? 0) + 1;
-        await _db.updatePeerFields(nodeId, {
-          'retry_count': failures,
-          'next_retry_utc': DateTime.now().toUtc().add(backoffFor(failures)).toIso8601String(),
-        });
-        _emit('Sync with peer failed ($reason); retrying with backoff');
+      final transports = await transportsFor(nodeId);
+      if (transports.isEmpty) {
+        _record(nodeId, 'NONE', false, 0, 0, 0, 'No route: not on the same Wi-Fi and no Bluetooth address yet');
+        await _fail(nodeId, known);
+        return;
       }
-      _syncCompleted.add(res);
+      LanSyncResult? last;
+      for (final t in transports) {
+        last = await _lan.syncVia(t, expectedPeerNodeId: nodeId);
+        if (last.success) break;
+      }
+      final r = last!;
+      _record(nodeId, r.transport, r.success, r.eventsSent, r.eventsReceived, r.eventsRejected, r.errorMessage);
+      if (r.success) {
+        _emit('Synced with ${_short(nodeId)} over ${r.transport == 'BLUETOOTH' ? 'Bluetooth' : 'Wi-Fi'}: '
+            '${r.eventsSent} sent, ${r.eventsReceived} received');
+      } else {
+        await _fail(nodeId, true);
+        _emit('Sync with ${_short(nodeId)} failed ($reason): ${r.errorMessage}');
+      }
+      _syncCompleted.add(r);
     } finally {
       _inFlight.remove(nodeId);
+      _emit();
     }
   }
+
+  Future<void> _fail(String nodeId, bool known) async {
+    final peer = await _db.getPeer(nodeId);
+    if (peer == null || peer['node_id'] != nodeId) return;
+    final failures = (peer['retry_count'] as int? ?? 0) + 1;
+    await _db.updatePeerFields(nodeId, {
+      'retry_count': failures,
+      'next_retry_utc': DateTime.now().toUtc().add(backoffFor(failures)).toIso8601String(),
+    });
+  }
+
+  void _record(String nodeId, String transport, bool ok, int sent, int received, int rejected, String? msg) {
+    _log.add(SyncLogEntry(DateTime.now(), nodeId, transport, ok, sent, received, rejected, msg));
+    if (_log.length > 50) _log.removeAt(0);
+  }
+
+  /// Manual "Sync now" from the UI (ignores backoff and tie-break).
+  Future<void> syncNow(String nodeId) => _maybeSync(nodeId, reason: 'manual', force: true);
+
+  /// With auto-connect off: allow a nearby device and connect to it now.
+  Future<void> allowAndConnect(String nodeId) async {
+    final s = _sightings[nodeId];
+    await _lan.allowPeer(nodeId, address: s?.ips.isNotEmpty == true ? s!.ips.first : null, port: s?.port, bleAddress: s?.ble);
+    await _maybeSync(nodeId, reason: 'allowed', force: true);
+  }
+
+  static String _short(String? id) => id == null ? '?' : (id.length > 13 ? id.substring(0, 13) : id);
 }

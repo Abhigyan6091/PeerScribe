@@ -16,6 +16,7 @@ import 'divergence_modal.dart';
 import 'forms/clinical_forms.dart';
 import 'search_heatmap.dart';
 import 'theme.dart';
+import 'widgets/dialogs.dart';
 import 'widgets/format.dart';
 
 class CasualtyDossierScreen extends StatefulWidget {
@@ -152,17 +153,11 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
     if (!_guard('PHOTO_ATTACHED')) return;
     final caption = await showDialog<String>(
       context: context,
-      builder: (c) {
-        final t = TextEditingController();
-        return AlertDialog(
-          title: const Text('Photo caption'),
-          content: TextField(controller: t, decoration: const InputDecoration(hintText: 'e.g. left forearm laceration')),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c), child: const Text('CANCEL')),
-            ElevatedButton(onPressed: () => Navigator.pop(c, t.text.trim()), child: const Text('OPEN CAMERA')),
-          ],
-        );
-      },
+      builder: (_) => const TextPromptDialog(
+        title: 'Photo caption',
+        hint: 'e.g. left forearm laceration',
+        confirmLabel: 'OPEN CAMERA',
+      ),
     );
     if (caption == null) return;
     final out = await CameraPhotoService().capture(photoType: 'WOUND', caption: caption);

@@ -7,7 +7,9 @@ import 'package:cryptography/cryptography.dart' as crypto_pkg;
 import 'package:uuid/uuid.dart';
 import '../identity/node_identity.dart';
 import '../protocol/sync_bundle.dart';
+import '../settings/app_settings.dart';
 import '../storage/database_helper.dart';
+import 'ble_link.dart';
 import 'sync_manager.dart';
 
 const int defaultTacticalMobilePort = 4322;
@@ -15,15 +17,17 @@ const int maxRequestSizeBytes = 2 * 1024 * 1024; // 2 MB limit
 const int maxEventsPerBundle = 500;
 const int syncPageEvents = 200;
 const int syncPageBytes = 1000000; // raw JSON; AES-GCM + base64 keeps the request < 2 MB
-const int maxSyncRounds = 100;
+const int blePageEvents = 60;
+const int blePageBytes = 150000; // ~200 KB on the air after encryption + base64
+const int maxSyncRounds = 200;
 const int sessionTtlMs = 24 * 60 * 60 * 1000; // 24 hours
 const int maxTimestampSkewMs = 5 * 60 * 1000; // 5 minutes
 const int defaultPairingCodeTtlSeconds = 120;
 const int maxFailedPairingAttempts = 3;
-const int pairingLockoutMs = 5 * 60 * 1000; // 5 minutes lockout after 3 failed attempts
-const int handshakeTtlMs = 60 * 1000; // 60 seconds pending handshake TTL
+const int pairingLockoutMs = 5 * 60 * 1000;
+const int handshakeTtlMs = 60 * 1000;
 const int maxPendingHandshakes = 64;
-const String lanProtocolVersion = '2';
+const String lanProtocolVersion = '3';
 
 final crypto_pkg.X25519 _x25519 = crypto_pkg.X25519();
 
@@ -39,8 +43,7 @@ List<int> hkdfSha256({
   return okm.sublist(0, length);
 }
 
-/// Derives handshake keys from the X25519 shared secret, bound to the out-of-band pairing
-/// code (v1 wire format, compatible with the desktop peer).
+/// Legacy code-bound handshake keys (desktop 1.1.x compatibility).
 Map<String, dynamic> deriveHandshakeKeys({
   required List<int> sharedDH,
   required List<int> clientNonce,
@@ -51,28 +54,16 @@ Map<String, dynamic> deriveHandshakeKeys({
 }) {
   final salt = sha256.convert([...clientNonce, ...serverNonce]).bytes;
   final pinBytes = utf8.encode(pairingPin.trim());
-
-  final confirmInfo = [...utf8.encode('PeerScribe-LAN-v2-Confirm-'), ...pinBytes];
-  final confirmKey = hkdfSha256(ikm: sharedDH, salt: salt, info: confirmInfo, length: 32);
-
-  final encInfo = [...utf8.encode('PeerScribe-LAN-v2-Enc-$clientNodeId-$serverNodeId-'), ...pinBytes];
-  final sessionKey = hkdfSha256(ikm: sharedDH, salt: salt, info: encInfo, length: 32);
-
-  final tokenInfo = [...utf8.encode('PeerScribe-LAN-v2-Auth-$clientNodeId-$serverNodeId-'), ...pinBytes];
-  final sessionToken = hkdfSha256(ikm: sharedDH, salt: salt, info: tokenInfo, length: 32);
-
+  final confirmKey = hkdfSha256(ikm: sharedDH, salt: salt, info: [...utf8.encode('PeerScribe-LAN-v2-Confirm-'), ...pinBytes]);
+  final sessionKey = hkdfSha256(
+      ikm: sharedDH, salt: salt, info: [...utf8.encode('PeerScribe-LAN-v2-Enc-$clientNodeId-$serverNodeId-'), ...pinBytes]);
+  final sessionToken = hkdfSha256(
+      ikm: sharedDH, salt: salt, info: [...utf8.encode('PeerScribe-LAN-v2-Auth-$clientNodeId-$serverNodeId-'), ...pinBytes]);
   final sas = sha256.convert([...sharedDH, ...salt]).toString().substring(0, 6).toUpperCase();
-
-  return {
-    'confirmKey': confirmKey,
-    'sessionKey': sessionKey,
-    'sessionToken': sessionToken,
-    'sas': sas,
-  };
+  return {'confirmKey': confirmKey, 'sessionKey': sessionKey, 'sessionToken': sessionToken, 'sas': sas};
 }
 
-/// Keys for re-authentication of an already-authorized peer (no pairing code; both sides
-/// prove possession of their pinned Ed25519 identity keys).
+/// Session keys for the identity-authenticated handshake ("hello" / reauth).
 Map<String, List<int>> deriveReauthKeys({
   required List<int> sharedDH,
   required List<int> clientNonce,
@@ -89,13 +80,13 @@ Map<String, List<int>> deriveReauthKeys({
   };
 }
 
-/// Computes HMAC-SHA256 authentication proof for pairing confirmation.
-List<int> computeAuthProof(List<int> confirmKey, String role, String handshakeId, String firstNodeId, String secondNodeId) {
-  final data = utf8.encode('$role:$handshakeId:$firstNodeId:$secondNodeId');
-  return Hmac(sha256, confirmKey).convert(data).bytes;
-}
+/// Short verification string both sides can display (derived from the session transcript).
+String verificationCode(List<int> sharedDH, List<int> clientNonce, List<int> serverNonce) =>
+    sha256.convert([...sharedDH, ...clientNonce, ...serverNonce]).toString().substring(0, 6).toUpperCase();
 
-/// Binds a long-term identity key to the pairing transcript under the code-derived key.
+List<int> computeAuthProof(List<int> confirmKey, String role, String handshakeId, String firstNodeId, String secondNodeId) =>
+    Hmac(sha256, confirmKey).convert(utf8.encode('$role:$handshakeId:$firstNodeId:$secondNodeId')).bytes;
+
 List<int> computeIdentityProof(List<int> confirmKey, String role, String handshakeId, String identityPubB64) =>
     Hmac(sha256, confirmKey).convert(utf8.encode('$role-IDENTITY:$handshakeId:$identityPubB64')).bytes;
 
@@ -103,7 +94,6 @@ List<int> _reauthTranscript(String role, String clientNodeId, String serverNodeI
         String serverEph, String serverNonce, String timestamp) =>
     utf8.encode('PeerScribe-Reauth-v1|$role|$clientNodeId|$serverNodeId|$clientEph|$clientNonce|$serverEph|$serverNonce|$timestamp');
 
-/// Constant-time byte array comparison to prevent timing side channels.
 bool timingSafeEquals(List<int> a, List<int> b) {
   if (a.length != b.length) return false;
   int diff = 0;
@@ -113,13 +103,39 @@ bool timingSafeEquals(List<int> a, List<int> b) {
   return diff == 0;
 }
 
-/// Short code alphabet without look-alike characters (no 0/O, 1/I/L).
 const String _codeAlphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 String generatePairingCodeValue() {
   final rnd = Random.secure();
   final chars = List.generate(8, (_) => _codeAlphabet[rnd.nextInt(_codeAlphabet.length)]);
   return '${chars.sublist(0, 4).join()}-${chars.sublist(4).join()}';
+}
+
+/// Interface names that are Wi-Fi / hotspot / Wi-Fi Direct / Ethernet — i.e. reachable by
+/// nearby devices. Cellular interfaces (rmnet*, ccmni*, clat, …) carry carrier-NAT addresses
+/// that a nearby phone can never reach, so they are never advertised.
+bool isLocalNetworkInterface(String name) {
+  final n = name.toLowerCase();
+  const exclude = ['rmnet', 'ccmni', 'clat', 'v4-', 'pdp', 'tun', 'ppp', 'dummy', 'lo', 'ims', 'rev_rmnet', 'seth', 'radio'];
+  if (exclude.any(n.startsWith)) return false;
+  return n.contains('wlan') ||
+      n.startsWith('ap') ||
+      n.startsWith('swlan') ||
+      n.startsWith('softap') ||
+      n.startsWith('p2p') ||
+      n.startsWith('eth') ||
+      n.startsWith('en') ||
+      n.startsWith('wl') ||
+      n.startsWith('br') ||
+      n.startsWith('wi-fi') ||
+      n.startsWith('wifi');
+}
+
+bool isPrivateIPv4(String ip) {
+  final p = ip.split('.').map(int.tryParse).toList();
+  if (p.length != 4 || p.any((x) => x == null)) return false;
+  final a = p[0]!, b = p[1]!;
+  return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
 }
 
 class LanSyncResult {
@@ -132,6 +148,7 @@ class LanSyncResult {
   final String? errorMessage;
   final String timestamp;
   final String? peerNodeId;
+  final String transport; // WIFI | BLUETOOTH
 
   const LanSyncResult({
     required this.success,
@@ -143,12 +160,14 @@ class LanSyncResult {
     this.errorMessage,
     required this.timestamp,
     this.peerNodeId,
+    this.transport = 'WIFI',
   });
 
   Map<String, dynamic> toMap() => {
         'success': success,
         'peerAddress': peerAddress,
         'peerNodeId': peerNodeId,
+        'transport': transport,
         'eventsSent': eventsSent,
         'eventsReceived': eventsReceived,
         'eventsRejected': eventsRejected,
@@ -162,21 +181,93 @@ class PeerRevokedException implements Exception {
   final String nodeId;
   PeerRevokedException(this.nodeId);
   @override
-  String toString() => 'Peer $nodeId has been revoked on this device';
+  String toString() => 'Device $nodeId is blocked on this phone';
 }
 
-/// Cross-platform LAN synchronization over a shared IP network (Wi-Fi / hotspot).
+/// A way to reach one peer: HTTP over Wi-Fi/hotspot, or the BLE GATT link.
+abstract class PeerTransport {
+  String get key;
+  String get kind; // WIFI | BLUETOOTH
+  int get pageEvents;
+  int get pageBytes;
+  Future<Map<String, dynamic>> postJson(String path, Map<String, dynamic> body,
+      {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 20)});
+  void close();
+}
+
+class HttpPeerTransport implements PeerTransport {
+  final String baseUrl;
+  final HttpClient _client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+  HttpPeerTransport(String address) : baseUrl = LanSyncService.normalizeAddress(address);
+
+  @override
+  String get key => baseUrl;
+  @override
+  String get kind => 'WIFI';
+  @override
+  int get pageEvents => syncPageEvents;
+  @override
+  int get pageBytes => syncPageBytes;
+
+  @override
+  Future<Map<String, dynamic>> postJson(String path, Map<String, dynamic> body,
+      {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 20)}) async {
+    final uri = Uri.parse('$baseUrl$path');
+    final req = await _client.postUrl(uri);
+    req.headers.contentType = ContentType.json;
+    headers.forEach(req.headers.set);
+    req.write(json.encode(body));
+    final res = await req.close().timeout(timeout);
+    final text = await utf8.decodeStream(res);
+    if (res.statusCode != HttpStatus.ok) throw HttpException('HTTP ${res.statusCode}: $text', uri: uri);
+    return json.decode(text) as Map<String, dynamic>;
+  }
+
+  @override
+  void close() => _client.close(force: true);
+}
+
+class BlePeerTransport implements PeerTransport {
+  final BleLink link;
+  final String address;
+  BlePeerTransport(this.link, this.address);
+
+  @override
+  String get key => 'ble://$address';
+  @override
+  String get kind => 'BLUETOOTH';
+  @override
+  int get pageEvents => blePageEvents;
+  @override
+  int get pageBytes => blePageBytes;
+
+  @override
+  Future<Map<String, dynamic>> postJson(String path, Map<String, dynamic> body,
+      {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 20)}) async {
+    // BLE is ~10-50 KB/s: scale the timeout with the payload size.
+    final payload = json.encode(body);
+    final t = Duration(seconds: max(timeout.inSeconds, 30 + payload.length ~/ 8000));
+    final (status, text) = await link.request(address, 'POST', path, headers, payload, timeout: t);
+    if (status != 200) throw HttpException('HTTP $status: $text');
+    return json.decode(text) as Map<String, dynamic>;
+  }
+
+  @override
+  void close() {}
+}
+
+/// Peer-to-peer clinical sync over Wi-Fi/hotspot (HTTP) or Bluetooth LE (GATT link).
 ///
-/// Security model (v1.2):
-///  * Pairing requires a short-lived code shown on the host's screen. The code is never sent
-///    over the network or radio (PS-001); it only keys the HKDF/HMAC handshake.
-///  * Android peers additionally bind their long-term Ed25519 identity keys into the pairing
-///    transcript; the peer is then stored as authorized with its pinned key (PS-025).
-///  * Authorized peers reconnect with signed re-authentication (no code). Revoked peers are
-///    rejected and their live sessions dropped.
-///  * Sync never happens with an unpaired peer (PS-002); every protected route requires a
-///    live session, token, peer-ID binding, fresh nonce and timestamp.
-///  * Bundles are AES-256-GCM encrypted and exchanged in bounded pages (PS-018).
+/// Connection model (v1.2.1, no pairing codes):
+///  * Every installation has an Ed25519 identity; node id = hash of the public key.
+///  * "Hello": the connecting device signs an ephemeral X25519 key with its identity key; the
+///    other device answers the same way. Both pin each other's identity on first contact
+///    (trust on first use) and from then on only that key can act as that node.
+///  * New devices are accepted automatically while "Auto-connect" is on (default). With it off,
+///    only devices already known, or explicitly allowed on this phone, can connect.
+///  * Blocked devices are refused, and their live sessions are dropped immediately.
+///  * Every event remains individually signed and verified; bundles are AES-256-GCM encrypted.
+///  * The legacy code-based pairing endpoints stay for PeerScribe desktop 1.1.x only.
 class LanSyncService {
   static final LanSyncService _instance = LanSyncService._internal();
   factory LanSyncService() => _instance;
@@ -185,8 +276,8 @@ class LanSyncService {
         _syncManager = SyncManager(),
         _identity = NodeIdentity();
 
-  /// Independent node (own database, identity and sessions) — dependency injection, used to
-  /// run two real peers in one process for phone-to-phone sync tests.
+  /// Independent node (own database, identity and sessions) — used to run two real peers in
+  /// one process for phone-to-phone tests.
   LanSyncService.isolated({required DatabaseHelper db, required NodeIdentity identity})
       : _db = db,
         _identity = identity,
@@ -196,12 +287,16 @@ class LanSyncService {
   final SyncManager _syncManager;
   final NodeIdentity _identity;
   DatabaseHelper get database => _db;
+
   static final crypto_pkg.AesGcm _aesGcm = crypto_pkg.AesGcm.with256bits();
   static const Uuid _uuid = Uuid();
 
   HttpServer? _server;
   int _port = defaultTacticalMobilePort;
   String? _nodeIdOverride;
+
+  /// Whether unknown devices may connect without being explicitly allowed.
+  bool Function() autoAccept = () => AppSettings().autoConnect;
 
   String? _activePairingCode;
   int _pairingCodeExpiresAt = 0;
@@ -215,28 +310,26 @@ class LanSyncService {
   final _peersChanged = StreamController<void>.broadcast();
   Stream<void> get peersChanged => _peersChanged.stream;
 
-  /// Emitted on the HOST when a device pairs with it, so the host can show the same
-  /// verification code (SAS) the client shows.
-  final _incomingPairings = StreamController<Map<String, String>>.broadcast();
-  Stream<Map<String, String>> get incomingPairings => _incomingPairings.stream;
+  /// Emitted when another device connects to this one (node id, transport, verification code).
+  final _incomingConnections = StreamController<Map<String, String>>.broadcast();
+  Stream<Map<String, String>> get incomingConnections => _incomingConnections.stream;
+  @Deprecated('Use incomingConnections')
+  Stream<Map<String, String>> get incomingPairings => _incomingConnections.stream;
 
   int get port => _port;
   String get nodeId => _nodeIdOverride ?? (_identity.isInitialized ? _identity.nodeId : 'node_uninitialized');
   bool get isListening => _server != null;
   List<Map<String, dynamic>> get rejectedEventsLog => List.unmodifiable(_rejectedEventsLog);
 
-  /// The active pairing code, or '' when none is active.
   String get pairingPin => isPinActive() ? _activePairingCode! : '';
   int get pairingCodeSecondsLeft =>
       isPinActive() ? ((_pairingCodeExpiresAt - DateTime.now().millisecondsSinceEpoch) / 1000).ceil() : 0;
 
-  /// Test-only identity override (used by protocol tests that impersonate fixed node IDs).
   void setNodeId(String id) => _nodeIdOverride = id;
   void clearNodeIdOverride() => _nodeIdOverride = null;
-
   void clearClientSessions() => _clientSessions.clear();
 
-  /// Generates a fresh pairing code shown on this device's screen (PS-012).
+  /// Legacy (desktop 1.1.x) pairing code. Not used between phones.
   String generatePairingCode({int ttlSeconds = defaultPairingCodeTtlSeconds}) =>
       setPairingPin(generatePairingCodeValue(), ttlSeconds: ttlSeconds);
 
@@ -252,18 +345,14 @@ class LanSyncService {
   }
 
   bool isPinActive() =>
-      _activePairingCode != null &&
-      _activePairingCode!.isNotEmpty &&
-      DateTime.now().millisecondsSinceEpoch <= _pairingCodeExpiresAt;
+      _activePairingCode != null && _activePairingCode!.isNotEmpty && DateTime.now().millisecondsSinceEpoch <= _pairingCodeExpiresAt;
 
   bool _isLockedOut(String clientId) {
     final rec = _failedAttempts[clientId];
     if (rec == null) return false;
     final lockedUntil = rec['lockedUntil'] as int? ?? 0;
     if (DateTime.now().millisecondsSinceEpoch < lockedUntil) return true;
-    if ((rec['failedCount'] as int? ?? 0) >= maxFailedPairingAttempts) {
-      _failedAttempts.remove(clientId);
-    }
+    if ((rec['failedCount'] as int? ?? 0) >= maxFailedPairingAttempts) _failedAttempts.remove(clientId);
     return false;
   }
 
@@ -271,44 +360,36 @@ class LanSyncService {
     final rec = _failedAttempts[clientId] ?? {'failedCount': 0, 'lockedUntil': 0};
     final count = (rec['failedCount'] as int? ?? 0) + 1;
     rec['failedCount'] = count;
-    if (count >= maxFailedPairingAttempts) {
-      rec['lockedUntil'] = DateTime.now().millisecondsSinceEpoch + pairingLockoutMs;
-    }
+    if (count >= maxFailedPairingAttempts) rec['lockedUntil'] = DateTime.now().millisecondsSinceEpoch + pairingLockoutMs;
     _failedAttempts[clientId] = rec;
   }
 
   void _resetFailedAttempts(String clientId) => _failedAttempts.remove(clientId);
 
-  /// Encrypts plaintext or object payload in transit using AES-256-GCM.
   Future<Map<String, String>> encryptPayload(dynamic data, List<int> keyBytes) async {
     final jsonStr = data is String ? data : json.encode(data);
-    final secretBox = await _aesGcm.encrypt(utf8.encode(jsonStr), secretKey: crypto_pkg.SecretKey(keyBytes));
+    final box = await _aesGcm.encrypt(utf8.encode(jsonStr), secretKey: crypto_pkg.SecretKey(keyBytes));
     return {
-      'ciphertext': base64.encode(secretBox.cipherText),
-      'iv': base64.encode(secretBox.nonce),
-      'tag': base64.encode(secretBox.mac.bytes),
+      'ciphertext': base64.encode(box.cipherText),
+      'iv': base64.encode(box.nonce),
+      'tag': base64.encode(box.mac.bytes),
     };
   }
 
-  /// Decrypts ciphertext in transit verifying 128-bit authentication tag.
   Future<dynamic> decryptPayload(Map<String, dynamic> encryptedObj, List<int> keyBytes) async {
-    final ciphertextBase64 = encryptedObj['ciphertext'] as String?;
-    final ivBase64 = encryptedObj['iv'] as String?;
-    final tagBase64 = (encryptedObj['tag'] ?? encryptedObj['auth_tag']) as String?;
-    if (ciphertextBase64 == null || ivBase64 == null || tagBase64 == null) {
+    final c = encryptedObj['ciphertext'] as String?;
+    final iv = encryptedObj['iv'] as String?;
+    final tag = (encryptedObj['tag'] ?? encryptedObj['auth_tag']) as String?;
+    if (c == null || iv == null || tag == null) {
       throw const FormatException('Missing required fields in encrypted payload (iv, tag, ciphertext)');
     }
-    final secretBox = crypto_pkg.SecretBox(
-      base64.decode(ciphertextBase64),
-      nonce: base64.decode(ivBase64),
-      mac: crypto_pkg.Mac(base64.decode(tagBase64)),
-    );
-    final decryptedBytes = await _aesGcm.decrypt(secretBox, secretKey: crypto_pkg.SecretKey(keyBytes));
-    return json.decode(utf8.decode(decryptedBytes));
+    final box = crypto_pkg.SecretBox(base64.decode(c), nonce: base64.decode(iv), mac: crypto_pkg.Mac(base64.decode(tag)));
+    final bytes = await _aesGcm.decrypt(box, secretKey: crypto_pkg.SecretKey(keyBytes));
+    return json.decode(utf8.decode(bytes));
   }
 
   // ---------------------------------------------------------------------------
-  // Authorized peer registry
+  // Peer registry
   // ---------------------------------------------------------------------------
 
   Future<List<Map<String, dynamic>>> getAuthorizedPeers() => _db.getPeers(includeRevoked: false);
@@ -319,46 +400,113 @@ class LanSyncService {
     return p != null && p['node_id'] == peerNodeId && (p['revoked'] as int? ?? 0) == 0 && p['pairing_status'] == 'PAIRED';
   }
 
-  Future<void> _storeAuthorizedPeer({
+  Future<bool> isPeerBlocked(String peerNodeId) async {
+    final p = await _db.getPeer(peerNodeId);
+    return p != null && p['node_id'] == peerNodeId && (p['revoked'] as int? ?? 0) != 0;
+  }
+
+  /// Whether a device that is not yet known may connect (auto-connect, or allowed by the user).
+  Future<bool> _mayAccept(String peerNodeId) async {
+    final p = await _db.getPeer(peerNodeId);
+    if (p != null && p['node_id'] == peerNodeId) {
+      if ((p['revoked'] as int? ?? 0) != 0) return false;
+      if (p['pairing_status'] == 'PAIRED' || p['pairing_status'] == 'ALLOWED') return true;
+    }
+    return autoAccept();
+  }
+
+  Future<void> _storePeer({
     required String peerNodeId,
-    required String address,
-    required int port,
+    String? address,
+    int? port,
+    String? bleAddress,
     String? identityPub,
-    String medium = 'LAN',
+    required String medium,
   }) async {
     final now = DateTime.now().toUtc().toIso8601String();
     final existing = await _db.getPeer(peerNodeId);
+    final ex = (existing != null && existing['node_id'] == peerNodeId) ? existing : null;
     await _db.savePeer({
       'node_id': peerNodeId,
-      'device_name': existing?['device_name'],
-      'address': address,
-      'port': port,
+      'device_name': ex?['device_name'],
+      'address': address ?? ex?['address'] ?? '',
+      'port': port ?? ex?['port'] ?? defaultTacticalMobilePort,
       'medium': medium,
       'pairing_status': 'PAIRED',
       'session_id': null,
       'session_token': null,
       'session_key_base64': null,
       'last_seen_utc': now,
-      'identity_public_key': identityPub,
-      'authorized_at_utc': now,
+      'identity_public_key': identityPub ?? ex?['identity_public_key'],
+      'authorized_at_utc': ex?['authorized_at_utc'] ?? now,
       'revoked': 0,
-      'last_sync_utc': existing?['last_sync_utc'],
+      'last_sync_utc': ex?['last_sync_utc'],
+      'retry_count': ex?['retry_count'] ?? 0,
+      'next_retry_utc': ex?['next_retry_utc'],
+      'ble_address': bleAddress ?? ex?['ble_address'],
+    });
+    _peersChanged.add(null);
+  }
+
+  /// Lets a specific device connect even while auto-connect is off.
+  Future<void> allowPeer(String peerNodeId, {String? address, int? port, String? bleAddress}) async {
+    final existing = await _db.getPeer(peerNodeId);
+    if (existing != null && existing['node_id'] == peerNodeId) {
+      await _db.updatePeerFields(peerNodeId, {
+        'revoked': 0,
+        if (existing['pairing_status'] != 'PAIRED') 'pairing_status': 'ALLOWED',
+      });
+    } else {
+      await _db.savePeer({
+        'node_id': peerNodeId,
+        'address': address ?? '',
+        'port': port ?? defaultTacticalMobilePort,
+        'medium': bleAddress != null ? 'BLE' : 'LAN',
+        'pairing_status': 'ALLOWED',
+        'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
+        'revoked': 0,
+        'ble_address': bleAddress,
+      });
+    }
+    _peersChanged.add(null);
+  }
+
+  /// Blocks a device: it can no longer connect and its live sessions are dropped.
+  Future<void> revokePeer(String peerNodeId) async {
+    final existing = await _db.getPeer(peerNodeId);
+    if (existing == null || existing['node_id'] != peerNodeId) {
+      await _db.savePeer({
+        'node_id': peerNodeId,
+        'address': '',
+        'port': 0,
+        'medium': 'BLE',
+        'pairing_status': 'REVOKED',
+        'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
+        'revoked': 1,
+      });
+    } else {
+      await _db.updatePeerFields(peerNodeId, {'revoked': 1, 'pairing_status': 'REVOKED'});
+    }
+    _activeSessions.removeWhere((_, s) => s['peerId'] == peerNodeId);
+    _clientSessions.removeWhere((_, s) => s['serverNodeId'] == peerNodeId);
+    _peersChanged.add(null);
+  }
+
+  Future<void> blockPeer(String peerNodeId) => revokePeer(peerNodeId);
+
+  /// Unblocks a device (it will reconnect automatically next time it is seen).
+  Future<void> unblockPeer(String peerNodeId) async {
+    final p = await _db.getPeer(peerNodeId);
+    if (p == null || p['node_id'] != peerNodeId) return;
+    await _db.updatePeerFields(peerNodeId, {
+      'revoked': 0,
+      'pairing_status': p['identity_public_key'] != null ? 'PAIRED' : 'ALLOWED',
       'retry_count': 0,
       'next_retry_utc': null,
     });
     _peersChanged.add(null);
   }
 
-  /// Revokes a peer (PS-025): it can no longer re-authenticate, its live server sessions are
-  /// dropped immediately and our client sessions to it are forgotten.
-  Future<void> revokePeer(String peerNodeId) async {
-    await _db.updatePeerFields(peerNodeId, {'revoked': 1, 'pairing_status': 'REVOKED'});
-    _activeSessions.removeWhere((_, s) => s['peerId'] == peerNodeId);
-    _clientSessions.removeWhere((_, s) => s['serverNodeId'] == peerNodeId);
-    _peersChanged.add(null);
-  }
-
-  /// Removes a peer entirely (also revokes any live sessions).
   Future<void> removePeer(String peerNodeId) async {
     _activeSessions.removeWhere((_, s) => s['peerId'] == peerNodeId);
     _clientSessions.removeWhere((_, s) => s['serverNodeId'] == peerNodeId);
@@ -366,7 +514,6 @@ class LanSyncService {
     _peersChanged.add(null);
   }
 
-  /// Drops every session (used by emergency wipe and DORMANT mode).
   void dropAllSessions() {
     _activeSessions.clear();
     _clientSessions.clear();
@@ -375,11 +522,9 @@ class LanSyncService {
   }
 
   // ---------------------------------------------------------------------------
-  // Server
+  // Server (HTTP adapter + BLE adapter share handleRpc)
   // ---------------------------------------------------------------------------
 
-  /// Starts the embedded HTTP server. Discovery is started separately by the network
-  /// controller so that DORMANT mode can keep every radio silent (PS-026).
   Future<int> startServer({int port = defaultTacticalMobilePort}) async {
     if (_server != null) return _port;
     try {
@@ -388,14 +533,11 @@ class LanSyncService {
       _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
     }
     _port = _server!.port;
-    _server!.listen(_handleIncomingRequest);
+    _server!.listen(_handleHttp);
     return _port;
   }
 
-  Future<int> ensureServerRunning() async {
-    if (_server == null) return startServer(port: _port);
-    return _port;
-  }
+  Future<int> ensureServerRunning() async => _server == null ? await startServer(port: _port) : _port;
 
   Future<void> stopServer() async {
     if (_server != null) {
@@ -404,57 +546,78 @@ class LanSyncService {
     }
   }
 
-  /// Returns a list of active non-loopback IPv4 addresses assigned to this device.
+  /// Non-loopback IPv4 addresses on Wi-Fi / hotspot / Ethernet interfaces only. Cellular
+  /// carrier addresses are excluded: nearby devices cannot reach them.
   Future<List<String>> getLocalIpAddresses() async {
     try {
       final interfaces = await NetworkInterface.list(includeLoopback: false, type: InternetAddressType.IPv4);
-      return [
-        for (final iface in interfaces)
-          for (final addr in iface.addresses)
-            if (!addr.isLoopback && addr.address.isNotEmpty) addr.address
-      ];
-    } catch (e) {
+      final out = <String>[];
+      for (final iface in interfaces) {
+        if (!isLocalNetworkInterface(iface.name)) continue;
+        for (final addr in iface.addresses) {
+          if (!addr.isLoopback && !addr.isLinkLocal && addr.address.isNotEmpty) out.add(addr.address);
+        }
+      }
+      // Private (RFC 1918) addresses first: those are what hotspots and routers hand out.
+      out.sort((a, b) => (isPrivateIPv4(a) ? 0 : 1).compareTo(isPrivateIPv4(b) ? 0 : 1));
+      return out;
+    } catch (_) {
       return [];
     }
   }
 
-  Future<void> _json(HttpResponse r, int status, Map<String, dynamic> body) async {
-    r.statusCode = status;
-    r.headers.contentType = ContentType.json;
-    r.write(json.encode(body));
-    await r.close();
-  }
-
-  void _prunePendingHandshakes() {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _pendingHandshakes.removeWhere((_, h) => (h['expiresAt'] as int) < now);
-  }
-
-  void _handleIncomingRequest(HttpRequest request) async {
+  void _handleHttp(HttpRequest request) async {
     final response = request.response;
     response.headers.set('Access-Control-Allow-Origin', '*');
     response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     response.headers.set('Access-Control-Allow-Headers',
         'Content-Type, X-PeerScribe-Session, X-PeerScribe-Token, X-PeerScribe-Peer-Id, X-PeerScribe-Nonce, X-PeerScribe-Timestamp');
+    Future<void> send(int status, String body) async {
+      response.statusCode = status;
+      response.headers.contentType = ContentType.json;
+      response.write(body);
+      await response.close();
+    }
 
     if (request.method == 'OPTIONS') {
       response.statusCode = HttpStatus.noContent;
       await response.close();
       return;
     }
-
-    final path = request.uri.path;
-    final clientIp = request.connectionInfo?.remoteAddress.address ?? 'unknown';
-
     try {
       if (request.contentLength > maxRequestSizeBytes) {
-        return _json(response, HttpStatus.requestEntityTooLarge, {'error': 'Payload Too Large: Exceeds 2 MB limit'});
+        return send(HttpStatus.requestEntityTooLarge, json.encode({'error': 'Payload Too Large: Exceeds 2 MB limit'}));
       }
+      final bytes = <int>[];
+      await for (final chunk in request) {
+        bytes.addAll(chunk);
+        if (bytes.length > maxRequestSizeBytes) {
+          return send(HttpStatus.requestEntityTooLarge, json.encode({'error': 'Payload Too Large: Exceeds 2 MB limit'}));
+        }
+      }
+      final headers = <String, String>{};
+      request.headers.forEach((k, v) => headers[k.toLowerCase()] = v.join(','));
+      final ip = request.connectionInfo?.remoteAddress.address ?? 'unknown';
+      final (status, body) = await handleRpc(request.method, request.uri.path, headers, utf8.decode(bytes), ip);
+      return send(status, body);
+    } catch (_) {
+      return send(HttpStatus.internalServerError, json.encode({'error': 'Internal error'}));
+    }
+  }
 
-      // GET /api/v1/sync/info — minimal discovery metadata (PS-035): no IPs, outbox size,
-      // operation, secrets or tokens.
-      if (path == '/api/v1/sync/info' && request.method == 'GET') {
-        return _json(response, HttpStatus.ok, {
+  /// Attaches the Bluetooth GATT data channel to this server.
+  void attachBleLink(BleLink link) {
+    link.setRequestHandler((method, path, headers, body, remoteId) =>
+        handleRpc(method, path, {for (final e in headers.entries) e.key.toLowerCase(): e.value}, body, remoteId));
+  }
+
+  /// Transport-independent request handler. [remoteId] is the peer IP (HTTP) or "ble:MAC".
+  Future<(int, String)> handleRpc(String method, String path, Map<String, String> headers, String body, String remoteId) async {
+    (int, String) r(int s, Map<String, dynamic> b) => (s, json.encode(b));
+    try {
+      if (body.length > maxRequestSizeBytes) return r(HttpStatus.requestEntityTooLarge, {'error': 'Payload Too Large'});
+      if (path == '/api/v1/sync/info' && method == 'GET') {
+        return r(HttpStatus.ok, {
           'status': 'OK',
           'nodeId': nodeId,
           'platform': 'android-flutter',
@@ -464,270 +627,98 @@ class LanSyncService {
         });
       }
 
-      final bodyBytes = <int>[];
-      await for (final chunk in request) {
-        bodyBytes.addAll(chunk);
-        if (bodyBytes.length > maxRequestSizeBytes) {
-          return _json(response, HttpStatus.requestEntityTooLarge, {'error': 'Payload Too Large: Exceeds 2 MB limit'});
-        }
-      }
-
       Map<String, dynamic> jsonBody = {};
-      if (bodyBytes.isNotEmpty) {
+      if (body.isNotEmpty) {
         try {
-          jsonBody = json.decode(utf8.decode(bodyBytes)) as Map<String, dynamic>;
+          jsonBody = json.decode(body) as Map<String, dynamic>;
         } catch (_) {
-          return _json(response, HttpStatus.badRequest, {'error': 'Malformed JSON payload'});
+          return r(HttpStatus.badRequest, {'error': 'Malformed JSON payload'});
         }
       }
+      if (method != 'POST') return r(HttpStatus.notFound, {'error': 'Not found: $path'});
 
-      if (path == '/api/v1/sync/pair-init' && request.method == 'POST') {
-        return _handlePairInit(response, jsonBody, clientIp);
+      switch (path) {
+        case '/api/v1/sync/hello':
+        case '/api/v1/sync/reauth':
+          return await _handleHello(jsonBody, remoteId);
+        case '/api/v1/sync/pair-init':
+          return await _handlePairInit(jsonBody, remoteId);
+        case '/api/v1/sync/pair-confirm':
+          return await _handlePairConfirm(jsonBody, remoteId);
+        case '/api/v1/sync/pair':
+          return r(HttpStatus.badRequest, {
+            'error': 'Insecure pairing rejected: Plaintext pairing_pin transmission is prohibited. Use authenticated Diffie-Hellman handshake.'
+          });
+        case '/api/v1/sync/bundle':
+        case '/api/v1/sync/ack':
+          final (session, err) = await _authenticateSession(headers);
+          if (session == null) return err!;
+          return path == '/api/v1/sync/bundle' ? await _handleBundle(jsonBody, session) : await _handleAck(jsonBody, session);
       }
-      if (path == '/api/v1/sync/pair-confirm' && request.method == 'POST') {
-        return _handlePairConfirm(response, jsonBody, clientIp);
-      }
-      if (path == '/api/v1/sync/reauth' && request.method == 'POST') {
-        return _handleReauth(response, jsonBody, clientIp);
-      }
-      if (path == '/api/v1/sync/pair' && request.method == 'POST') {
-        return _json(response, HttpStatus.badRequest, {
-          'error': 'Insecure pairing rejected: Plaintext pairing_pin transmission is prohibited. Use authenticated Diffie-Hellman handshake.'
-        });
-      }
-
-      if (path == '/api/v1/sync/bundle' || path == '/api/v1/sync/ack') {
-        final session = await _authenticateSession(request, response);
-        if (session == null) return;
-        if (path == '/api/v1/sync/bundle' && request.method == 'POST') {
-          return _handleBundle(response, jsonBody, session);
-        }
-        if (path == '/api/v1/sync/ack' && request.method == 'POST') {
-          return _handleAck(response, jsonBody, session);
-        }
-      }
-
-      return _json(response, HttpStatus.notFound, {'error': 'Not found: $path'});
-    } catch (e) {
-      // Generic body: internal exception text is not echoed to the network (PS-035).
-      return _json(response, HttpStatus.internalServerError, {'error': 'Internal error'});
-    }
-  }
-
-  Future<void> _handlePairInit(HttpResponse response, Map<String, dynamic> body, String clientIp) async {
-    final clientNodeId = body['client_node_id'] as String?;
-    final clientEphemeralPubBase64 = body['client_ephemeral_pub'] as String?;
-    final clientNonceBase64 = body['client_nonce'] as String?;
-    final clientIdentityPub = body['client_identity_pub'] as String?;
-
-    if (clientNodeId == null || clientEphemeralPubBase64 == null || clientNonceBase64 == null) {
-      return _json(response, HttpStatus.badRequest, {
-        'error': 'Missing required handshake initialization fields (client_node_id, client_ephemeral_pub, client_nonce)'
-      });
-    }
-    if (_isLockedOut(clientNodeId) || _isLockedOut(clientIp)) {
-      return _json(response, HttpStatus.tooManyRequests, {'error': 'Too many failed pairing attempts. Lockout in effect.'});
-    }
-    if (!isPinActive()) {
-      return _json(response, HttpStatus.unauthorized,
-          {'error': 'Pairing authorization window is closed or expired. Request a new PIN on the host device.'});
-    }
-    if (clientIdentityPub != null) {
-      List<int> pub;
-      try {
-        pub = base64.decode(clientIdentityPub);
-      } catch (_) {
-        pub = const [];
-      }
-      if (pub.length != 32 || NodeIdentity.nodeIdForPublicKey(pub) != clientNodeId) {
-        return _json(response, HttpStatus.badRequest, {'error': 'client_identity_pub does not match client_node_id'});
-      }
-    }
-
-    List<int> clientPubBytes;
-    List<int> clientNonceBytes;
-    try {
-      clientPubBytes = base64.decode(clientEphemeralPubBase64);
-      clientNonceBytes = base64.decode(clientNonceBase64);
+      return r(HttpStatus.notFound, {'error': 'Not found: $path'});
     } catch (_) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Malformed base64 handshake fields'});
+      return r(HttpStatus.internalServerError, {'error': 'Internal error'});
     }
-    if (clientPubBytes.length != 32) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Malformed client_ephemeral_pub: must be 32 bytes base64'});
-    }
-
-    _prunePendingHandshakes();
-    if (_pendingHandshakes.length >= maxPendingHandshakes) {
-      return _json(response, HttpStatus.tooManyRequests, {'error': 'Too many pending handshakes'});
-    }
-
-    final serverEphemeral = await _x25519.newKeyPair();
-    final serverPub = await serverEphemeral.extractPublicKey();
-    final serverNonceBytes = List<int>.generate(32, (_) => Random.secure().nextInt(256));
-    final sharedSecretKey = await _x25519.sharedSecretKey(
-      keyPair: serverEphemeral,
-      remotePublicKey: crypto_pkg.SimplePublicKey(clientPubBytes, type: crypto_pkg.KeyPairType.x25519),
-    );
-    final sharedDH = await sharedSecretKey.extractBytes();
-
-    final derived = deriveHandshakeKeys(
-      sharedDH: sharedDH,
-      clientNonce: clientNonceBytes,
-      serverNonce: serverNonceBytes,
-      clientNodeId: clientNodeId,
-      serverNodeId: nodeId,
-      pairingPin: _activePairingCode!,
-    );
-
-    final handshakeId = 'hs_${_uuid.v4()}';
-    _pendingHandshakes[handshakeId] = {
-      'handshakeId': handshakeId,
-      'clientNodeId': clientNodeId,
-      'clientIp': clientIp,
-      'clientIdentityPub': clientIdentityPub,
-      'confirmKey': derived['confirmKey'],
-      'sessionKey': derived['sessionKey'],
-      'sessionToken': base64.encode(derived['sessionToken'] as List<int>),
-      'sas': derived['sas'],
-      'expiresAt': DateTime.now().millisecondsSinceEpoch + handshakeTtlMs,
-    };
-
-    final resp = <String, dynamic>{
-      'status': 'INITIATED',
-      'handshake_id': handshakeId,
-      'server_node_id': nodeId,
-      'server_ephemeral_pub': base64.encode(serverPub.bytes),
-      'server_nonce': base64.encode(serverNonceBytes),
-      'sas': derived['sas'],
-      'expires_in_seconds': handshakeTtlMs ~/ 1000,
-    };
-    if (_identity.isInitialized && _nodeIdOverride == null) {
-      resp['server_identity_pub'] = _identity.publicKeyBase64;
-    }
-    return _json(response, HttpStatus.ok, resp);
   }
 
-  Future<void> _handlePairConfirm(HttpResponse response, Map<String, dynamic> body, String clientIp) async {
-    final handshakeId = body['handshake_id'] as String?;
-    final clientNodeId = body['client_node_id'] as String?;
-    final clientProofBase64 = body['client_proof'] as String?;
+  (int, String) _err(int s, String msg) => (s, json.encode({'error': msg}));
 
-    if (handshakeId == null || clientNodeId == null || clientProofBase64 == null) {
-      return _json(response, HttpStatus.badRequest,
-          {'error': 'Missing required handshake confirmation fields (handshake_id, client_node_id, client_proof)'});
-    }
-    if (_isLockedOut(clientNodeId) || _isLockedOut(clientIp)) {
-      return _json(response, HttpStatus.tooManyRequests, {'error': 'Too many failed pairing attempts. Lockout in effect.'});
-    }
-
-    final pending = _pendingHandshakes[handshakeId];
-    if (pending == null || DateTime.now().millisecondsSinceEpoch > (pending['expiresAt'] as int)) {
-      _pendingHandshakes.remove(handshakeId);
-      return _json(response, HttpStatus.unauthorized, {'error': 'Handshake session expired or invalid. Please re-initiate pairing.'});
-    }
-    if (pending['clientNodeId'] != clientNodeId) {
-      _recordFailedAttempt(clientNodeId);
-      return _json(response, HttpStatus.forbidden, {'error': 'Forbidden: Client identity does not match handshake initialization'});
-    }
-
-    final confirmKey = pending['confirmKey'] as List<int>;
-    final expectedClientProof = computeAuthProof(confirmKey, 'CLIENT-PROOF', handshakeId, clientNodeId, nodeId);
-    List<int> providedProof;
-    try {
-      providedProof = base64.decode(clientProofBase64);
-    } catch (_) {
-      providedProof = const [];
-    }
-
-    final clientIdentityPub = pending['clientIdentityPub'] as String?;
-    var identityOk = true;
-    if (clientIdentityPub != null) {
-      final idProof = body['client_identity_proof'] as String?;
-      identityOk = idProof != null &&
-          timingSafeEquals(base64.decode(idProof), computeIdentityProof(confirmKey, 'CLIENT', handshakeId, clientIdentityPub));
-    }
-
-    if (!timingSafeEquals(providedProof, expectedClientProof) || !identityOk) {
-      _pendingHandshakes.remove(handshakeId);
-      _recordFailedAttempt(clientNodeId);
-      _recordFailedAttempt(clientIp);
-      return _json(response, HttpStatus.unauthorized, {'error': 'Invalid pairing authorization proof.'});
-    }
-
-    final serverProof = computeAuthProof(confirmKey, 'SERVER-PROOF', handshakeId, nodeId, clientNodeId);
-    final sessionId = 'sess_${_uuid.v4()}';
-    _activeSessions[sessionId] = _newServerSession(
-        sessionId, clientNodeId, pending['sessionKey'] as List<int>, pending['sessionToken'] as String);
-
-    _pendingHandshakes.remove(handshakeId);
-    _resetFailedAttempts(clientNodeId);
-    _resetFailedAttempts(clientIp);
-    cancelPairingCode(); // single use
-    _incomingPairings.add({'peerNodeId': clientNodeId, 'sas': pending['sas'] as String});
-
-    await _storeAuthorizedPeer(
-      peerNodeId: clientNodeId,
-      address: clientIp,
-      port: (body['client_port'] as num?)?.toInt() ?? defaultTacticalMobilePort,
-      identityPub: clientIdentityPub,
-    );
-
-    final resp = <String, dynamic>{
-      'status': 'PAIRED',
-      'session_id': sessionId,
-      'server_proof': base64.encode(serverProof),
-      'server_node_id': nodeId,
-      'expires_in_seconds': sessionTtlMs ~/ 1000,
-    };
-    if (_identity.isInitialized && _nodeIdOverride == null) {
-      resp['server_identity_proof'] =
-          base64.encode(computeIdentityProof(confirmKey, 'SERVER', handshakeId, _identity.publicKeyBase64));
-    }
-    return _json(response, HttpStatus.ok, resp);
+  void _prunePendingHandshakes() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _pendingHandshakes.removeWhere((_, h) => (h['expiresAt'] as int) < now);
   }
 
-  Map<String, dynamic> _newServerSession(String sessionId, String peerId, List<int> key, String token) => {
-        'sessionId': sessionId,
-        'peerId': peerId,
-        'sessionKey': key,
-        'sessionToken': token,
-        'createdAt': DateTime.now().millisecondsSinceEpoch,
-        'expiresAt': DateTime.now().millisecondsSinceEpoch + sessionTtlMs,
-        'seenNonces': <String>{},
-        'transmittedOutboxEventIds': <String>{},
-      };
-
-  Future<void> _handleReauth(HttpResponse response, Map<String, dynamic> body, String clientIp) async {
+  /// Identity-authenticated connection (no pairing code). Also used to reconnect.
+  Future<(int, String)> _handleHello(Map<String, dynamic> body, String remoteId) async {
     final clientNodeId = body['client_node_id'] as String?;
     final clientEph = body['client_ephemeral_pub'] as String?;
     final clientNonce = body['client_nonce'] as String?;
     final ts = body['timestamp'] as String?;
     final sig = body['client_signature'] as String?;
     if (clientNodeId == null || clientEph == null || clientNonce == null || ts == null || sig == null) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Missing re-authentication fields'});
+      return _err(HttpStatus.badRequest, 'Missing connection fields');
     }
-    if (_isLockedOut(clientIp)) {
-      return _json(response, HttpStatus.tooManyRequests, {'error': 'Lockout in effect.'});
-    }
+    if (clientNodeId == nodeId) return _err(HttpStatus.badRequest, 'Cannot connect to self');
+    if (_isLockedOut(remoteId)) return _err(HttpStatus.tooManyRequests, 'Lockout in effect.');
+    if (!_identity.isInitialized) return _err(HttpStatus.serviceUnavailable, 'Identity not ready');
+
     final peer = await _db.getPeer(clientNodeId);
-    final pinned = peer?['identity_public_key'] as String?;
-    if (peer == null || peer['node_id'] != clientNodeId || pinned == null ||
-        (peer['revoked'] as int? ?? 0) != 0 || peer['pairing_status'] != 'PAIRED') {
-      _recordFailedAttempt(clientIp);
-      return _json(response, HttpStatus.forbidden, {'error': 'Peer is not authorized on this device. Pair again.'});
+    final known = peer != null && peer['node_id'] == clientNodeId;
+    if (known && (peer['revoked'] as int? ?? 0) != 0) {
+      return _err(HttpStatus.forbidden, 'This device is blocked on the other phone.');
+    }
+
+    // Identity key: the pinned one, or the one presented (first contact).
+    final pinned = known ? peer['identity_public_key'] as String? : null;
+    final presented = body['client_identity_pub'] as String?;
+    final pubB64 = pinned ?? presented;
+    if (pubB64 == null) return _err(HttpStatus.forbidden, 'Unknown device. Identity key required.');
+    List<int> pub;
+    try {
+      pub = base64.decode(pubB64);
+    } catch (_) {
+      return _err(HttpStatus.badRequest, 'Malformed identity key');
+    }
+    if (pub.length != 32 || NodeIdentity.nodeIdForPublicKey(pub) != clientNodeId) {
+      _recordFailedAttempt(remoteId);
+      return _err(HttpStatus.badRequest, 'Identity key does not match node id');
+    }
+    if (pinned != null && presented != null && presented != pinned) {
+      _recordFailedAttempt(remoteId);
+      return _err(HttpStatus.forbidden, 'Identity key changed for this device');
+    }
+    if (!(known && (peer['pairing_status'] == 'PAIRED' || peer['pairing_status'] == 'ALLOWED')) && !autoAccept()) {
+      return _err(HttpStatus.forbidden, 'Auto-connect is off on the other phone. Allow this device there first.');
     }
     final reqTime = DateTime.tryParse(ts)?.millisecondsSinceEpoch;
     if (reqTime == null || (DateTime.now().millisecondsSinceEpoch - reqTime).abs() > maxTimestampSkewMs) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Timestamp outside allowed clock skew'});
+      return _err(HttpStatus.badRequest, 'Timestamp outside allowed clock skew (check both phones\' time)');
     }
-    final clientTranscript = _reauthTranscript('CLIENT', clientNodeId, nodeId, clientEph, clientNonce, '', '', ts);
-    final ok = await NodeIdentity.verify(clientTranscript, base64.decode(sig), base64.decode(pinned));
+    final ok = await NodeIdentity.verify(
+        _reauthTranscript('CLIENT', clientNodeId, nodeId, clientEph, clientNonce, '', '', ts), base64.decode(sig), pub);
     if (!ok) {
-      _recordFailedAttempt(clientIp);
-      return _json(response, HttpStatus.unauthorized, {'error': 'Invalid re-authentication signature'});
-    }
-    if (!_identity.isInitialized) {
-      return _json(response, HttpStatus.serviceUnavailable, {'error': 'Identity not ready'});
+      _recordFailedAttempt(remoteId);
+      return _err(HttpStatus.unauthorized, 'Invalid identity signature');
     }
 
     final serverEphemeral = await _x25519.newKeyPair();
@@ -745,129 +736,293 @@ class LanSyncService {
       clientNodeId: clientNodeId,
       serverNodeId: nodeId,
     );
-    final serverSig = await _identity
-        .sign(_reauthTranscript('SERVER', clientNodeId, nodeId, clientEph, clientNonce, serverPub, serverNonce, ts));
+    final serverSig =
+        await _identity.sign(_reauthTranscript('SERVER', clientNodeId, nodeId, clientEph, clientNonce, serverPub, serverNonce, ts));
 
     final sessionId = 'sess_${_uuid.v4()}';
     _activeSessions[sessionId] =
         _newServerSession(sessionId, clientNodeId, keys['sessionKey']!, base64.encode(keys['sessionToken']!));
-    await _db.updatePeerFields(clientNodeId, {'address': clientIp, 'last_seen_utc': DateTime.now().toUtc().toIso8601String()});
+    _resetFailedAttempts(remoteId);
 
-    return _json(response, HttpStatus.ok, {
-      'status': 'AUTHENTICATED',
-      'session_id': sessionId,
-      'server_node_id': nodeId,
-      'server_ephemeral_pub': serverPub,
-      'server_nonce': serverNonce,
-      'server_signature': base64.encode(serverSig),
-      'expires_in_seconds': sessionTtlMs ~/ 1000,
+    final isBle = remoteId.startsWith('ble:');
+    await _storePeer(
+      peerNodeId: clientNodeId,
+      address: isBle ? null : remoteId,
+      port: isBle ? null : (body['client_port'] as num?)?.toInt(),
+      bleAddress: isBle ? remoteId.substring(4) : null,
+      identityPub: pubB64,
+      medium: isBle ? 'BLE' : 'LAN',
+    );
+    final code = verificationCode(shared, base64.decode(clientNonce), base64.decode(serverNonce));
+    _incomingConnections.add({
+      'peerNodeId': clientNodeId,
+      'transport': isBle ? 'BLUETOOTH' : 'WIFI',
+      'sas': code,
+      'firstContact': (pinned == null).toString(),
     });
+
+    return (
+      HttpStatus.ok,
+      json.encode({
+        'status': 'AUTHENTICATED',
+        'session_id': sessionId,
+        'server_node_id': nodeId,
+        'server_identity_pub': _identity.publicKeyBase64,
+        'server_ephemeral_pub': serverPub,
+        'server_nonce': serverNonce,
+        'server_signature': base64.encode(serverSig),
+        'expires_in_seconds': sessionTtlMs ~/ 1000,
+      })
+    );
   }
 
-  /// Validates session headers on protected routes; writes the error response and returns
-  /// null when the request must be rejected.
-  Future<Map<String, dynamic>?> _authenticateSession(HttpRequest request, HttpResponse response) async {
-    final sessionId = request.headers.value('X-PeerScribe-Session');
-    final sessionToken = request.headers.value('X-PeerScribe-Token');
-    final claimedPeerId = request.headers.value('X-PeerScribe-Peer-Id');
-    final requestNonce = request.headers.value('X-PeerScribe-Nonce');
-    final requestTimestamp = request.headers.value('X-PeerScribe-Timestamp');
+  Future<(int, String)> _handlePairInit(Map<String, dynamic> body, String clientIp) async {
+    final clientNodeId = body['client_node_id'] as String?;
+    final clientEphemeralPubBase64 = body['client_ephemeral_pub'] as String?;
+    final clientNonceBase64 = body['client_nonce'] as String?;
+    final clientIdentityPub = body['client_identity_pub'] as String?;
+    if (clientNodeId == null || clientEphemeralPubBase64 == null || clientNonceBase64 == null) {
+      return _err(HttpStatus.badRequest,
+          'Missing required handshake initialization fields (client_node_id, client_ephemeral_pub, client_nonce)');
+    }
+    if (_isLockedOut(clientNodeId) || _isLockedOut(clientIp)) {
+      return _err(HttpStatus.tooManyRequests, 'Too many failed pairing attempts. Lockout in effect.');
+    }
+    if (!isPinActive()) {
+      return _err(HttpStatus.unauthorized,
+          'Pairing authorization window is closed or expired. Request a new PIN on the host device.');
+    }
+    if (clientIdentityPub != null) {
+      List<int> pub;
+      try {
+        pub = base64.decode(clientIdentityPub);
+      } catch (_) {
+        pub = const [];
+      }
+      if (pub.length != 32 || NodeIdentity.nodeIdForPublicKey(pub) != clientNodeId) {
+        return _err(HttpStatus.badRequest, 'client_identity_pub does not match client_node_id');
+      }
+    }
+    List<int> clientPubBytes;
+    List<int> clientNonceBytes;
+    try {
+      clientPubBytes = base64.decode(clientEphemeralPubBase64);
+      clientNonceBytes = base64.decode(clientNonceBase64);
+    } catch (_) {
+      return _err(HttpStatus.badRequest, 'Malformed base64 handshake fields');
+    }
+    if (clientPubBytes.length != 32) {
+      return _err(HttpStatus.badRequest, 'Malformed client_ephemeral_pub: must be 32 bytes base64');
+    }
+    _prunePendingHandshakes();
+    if (_pendingHandshakes.length >= maxPendingHandshakes) return _err(HttpStatus.tooManyRequests, 'Too many pending handshakes');
 
+    final serverEphemeral = await _x25519.newKeyPair();
+    final serverPub = await serverEphemeral.extractPublicKey();
+    final serverNonceBytes = List<int>.generate(32, (_) => Random.secure().nextInt(256));
+    final sharedDH = await (await _x25519.sharedSecretKey(
+      keyPair: serverEphemeral,
+      remotePublicKey: crypto_pkg.SimplePublicKey(clientPubBytes, type: crypto_pkg.KeyPairType.x25519),
+    ))
+        .extractBytes();
+    final derived = deriveHandshakeKeys(
+      sharedDH: sharedDH,
+      clientNonce: clientNonceBytes,
+      serverNonce: serverNonceBytes,
+      clientNodeId: clientNodeId,
+      serverNodeId: nodeId,
+      pairingPin: _activePairingCode!,
+    );
+    final handshakeId = 'hs_${_uuid.v4()}';
+    _pendingHandshakes[handshakeId] = {
+      'clientNodeId': clientNodeId,
+      'clientIdentityPub': clientIdentityPub,
+      'confirmKey': derived['confirmKey'],
+      'sessionKey': derived['sessionKey'],
+      'sessionToken': base64.encode(derived['sessionToken'] as List<int>),
+      'sas': derived['sas'],
+      'expiresAt': DateTime.now().millisecondsSinceEpoch + handshakeTtlMs,
+    };
+    final resp = <String, dynamic>{
+      'status': 'INITIATED',
+      'handshake_id': handshakeId,
+      'server_node_id': nodeId,
+      'server_ephemeral_pub': base64.encode(serverPub.bytes),
+      'server_nonce': base64.encode(serverNonceBytes),
+      'sas': derived['sas'],
+      'expires_in_seconds': handshakeTtlMs ~/ 1000,
+    };
+    if (_identity.isInitialized && _nodeIdOverride == null) resp['server_identity_pub'] = _identity.publicKeyBase64;
+    return (HttpStatus.ok, json.encode(resp));
+  }
+
+  Future<(int, String)> _handlePairConfirm(Map<String, dynamic> body, String clientIp) async {
+    final handshakeId = body['handshake_id'] as String?;
+    final clientNodeId = body['client_node_id'] as String?;
+    final clientProofBase64 = body['client_proof'] as String?;
+    if (handshakeId == null || clientNodeId == null || clientProofBase64 == null) {
+      return _err(HttpStatus.badRequest, 'Missing required handshake confirmation fields (handshake_id, client_node_id, client_proof)');
+    }
+    if (_isLockedOut(clientNodeId) || _isLockedOut(clientIp)) {
+      return _err(HttpStatus.tooManyRequests, 'Too many failed pairing attempts. Lockout in effect.');
+    }
+    final pending = _pendingHandshakes[handshakeId];
+    if (pending == null || DateTime.now().millisecondsSinceEpoch > (pending['expiresAt'] as int)) {
+      _pendingHandshakes.remove(handshakeId);
+      return _err(HttpStatus.unauthorized, 'Handshake session expired or invalid. Please re-initiate pairing.');
+    }
+    if (pending['clientNodeId'] != clientNodeId) {
+      _recordFailedAttempt(clientNodeId);
+      return _err(HttpStatus.forbidden, 'Forbidden: Client identity does not match handshake initialization');
+    }
+    final confirmKey = pending['confirmKey'] as List<int>;
+    List<int> provided;
+    try {
+      provided = base64.decode(clientProofBase64);
+    } catch (_) {
+      provided = const [];
+    }
+    final clientIdentityPub = pending['clientIdentityPub'] as String?;
+    var identityOk = true;
+    if (clientIdentityPub != null) {
+      final idProof = body['client_identity_proof'] as String?;
+      identityOk = idProof != null &&
+          timingSafeEquals(base64.decode(idProof), computeIdentityProof(confirmKey, 'CLIENT', handshakeId, clientIdentityPub));
+    }
+    if (!timingSafeEquals(provided, computeAuthProof(confirmKey, 'CLIENT-PROOF', handshakeId, clientNodeId, nodeId)) || !identityOk) {
+      _pendingHandshakes.remove(handshakeId);
+      _recordFailedAttempt(clientNodeId);
+      _recordFailedAttempt(clientIp);
+      return _err(HttpStatus.unauthorized, 'Invalid pairing authorization proof.');
+    }
+    final sessionId = 'sess_${_uuid.v4()}';
+    _activeSessions[sessionId] =
+        _newServerSession(sessionId, clientNodeId, pending['sessionKey'] as List<int>, pending['sessionToken'] as String);
+    _pendingHandshakes.remove(handshakeId);
+    _resetFailedAttempts(clientNodeId);
+    _resetFailedAttempts(clientIp);
+    cancelPairingCode();
+    await _storePeer(
+      peerNodeId: clientNodeId,
+      address: clientIp.startsWith('ble:') ? null : clientIp,
+      port: (body['client_port'] as num?)?.toInt() ?? defaultTacticalMobilePort,
+      identityPub: clientIdentityPub,
+      medium: 'LAN',
+    );
+    _incomingConnections.add({'peerNodeId': clientNodeId, 'sas': pending['sas'] as String, 'transport': 'WIFI', 'firstContact': 'true'});
+    final resp = <String, dynamic>{
+      'status': 'PAIRED',
+      'session_id': sessionId,
+      'server_proof': base64.encode(computeAuthProof(confirmKey, 'SERVER-PROOF', handshakeId, nodeId, clientNodeId)),
+      'server_node_id': nodeId,
+      'expires_in_seconds': sessionTtlMs ~/ 1000,
+    };
+    if (_identity.isInitialized && _nodeIdOverride == null) {
+      resp['server_identity_proof'] =
+          base64.encode(computeIdentityProof(confirmKey, 'SERVER', handshakeId, _identity.publicKeyBase64));
+    }
+    return (HttpStatus.ok, json.encode(resp));
+  }
+
+  Map<String, dynamic> _newServerSession(String sessionId, String peerId, List<int> key, String token) => {
+        'sessionId': sessionId,
+        'peerId': peerId,
+        'sessionKey': key,
+        'sessionToken': token,
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+        'expiresAt': DateTime.now().millisecondsSinceEpoch + sessionTtlMs,
+        'seenNonces': <String>{},
+        'transmittedOutboxEventIds': <String>{},
+      };
+
+  Future<(Map<String, dynamic>?, (int, String)?)> _authenticateSession(Map<String, String> h) async {
+    final sessionId = h['x-peerscribe-session'];
+    final sessionToken = h['x-peerscribe-token'];
+    final claimedPeerId = h['x-peerscribe-peer-id'];
+    final requestNonce = h['x-peerscribe-nonce'];
+    final requestTimestamp = h['x-peerscribe-timestamp'];
     if ([sessionId, sessionToken, claimedPeerId, requestNonce, requestTimestamp].any((v) => v == null || v.isEmpty)) {
-      await _json(response, HttpStatus.unauthorized, {'error': 'Unauthorized: Missing mandatory authentication headers'});
-      return null;
+      return (null, _err(HttpStatus.unauthorized, 'Unauthorized: Missing mandatory authentication headers'));
     }
     final session = _activeSessions[sessionId];
     if (session == null || DateTime.now().millisecondsSinceEpoch > (session['expiresAt'] as int)) {
-      await _json(response, HttpStatus.unauthorized, {'error': 'Unauthorized: Session not found or expired'});
-      return null;
+      return (null, _err(HttpStatus.unauthorized, 'Unauthorized: Session not found or expired'));
     }
     if (session['peerId'] != claimedPeerId) {
-      await _json(response, HttpStatus.forbidden,
-          {'error': 'Forbidden: Claimed peer identity does not match authenticated session binding'});
-      return null;
+      return (null, _err(HttpStatus.forbidden, 'Forbidden: Claimed peer identity does not match authenticated session binding'));
     }
     if (!timingSafeEquals(utf8.encode(sessionToken!), utf8.encode(session['sessionToken'] as String))) {
-      await _json(response, HttpStatus.unauthorized, {'error': 'Unauthorized: Invalid session token'});
-      return null;
+      return (null, _err(HttpStatus.unauthorized, 'Unauthorized: Invalid session token'));
     }
-    // Revocation is enforced on every request, not only at handshake time.
-    final peer = await _db.getPeer(claimedPeerId!);
-    if (peer != null && peer['node_id'] == claimedPeerId && (peer['revoked'] as int? ?? 0) != 0) {
+    if (await isPeerBlocked(claimedPeerId!)) {
       _activeSessions.remove(sessionId);
-      await _json(response, HttpStatus.forbidden, {'error': 'Forbidden: Peer authorization revoked'});
-      return null;
+      return (null, _err(HttpStatus.forbidden, 'Forbidden: Peer authorization revoked'));
     }
     final reqTime = DateTime.tryParse(requestTimestamp!)?.millisecondsSinceEpoch;
     if (reqTime == null || (DateTime.now().millisecondsSinceEpoch - reqTime).abs() > maxTimestampSkewMs) {
-      await _json(response, HttpStatus.badRequest,
-          {'error': 'Bad Request: Request timestamp is invalid or exceeds maximum allowable clock skew (5 min)'});
-      return null;
+      return (null, _err(HttpStatus.badRequest, 'Bad Request: Request timestamp is invalid or exceeds maximum allowable clock skew (5 min)'));
     }
     final seenNonces = session['seenNonces'] as Set<String>;
     if (seenNonces.contains(requestNonce)) {
-      await _json(response, HttpStatus.conflict, {'error': 'Conflict: Replayed request nonce detected'});
-      return null;
+      return (null, _err(HttpStatus.conflict, 'Conflict: Replayed request nonce detected'));
     }
     seenNonces.add(requestNonce!);
     if (seenNonces.length > 2000) seenNonces.remove(seenNonces.first);
-    return session;
+    return (session, null);
   }
 
-  Future<void> _handleBundle(HttpResponse response, Map<String, dynamic> body, Map<String, dynamic> session) async {
+  Future<(int, String)> _handleBundle(Map<String, dynamic> body, Map<String, dynamic> session) async {
     final sessionKey = session['sessionKey'] as List<int>;
     final peerId = session['peerId'] as String;
     final encryptedPayload = body['encrypted_payload'] as Map<String, dynamic>?;
-    if (encryptedPayload == null) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Encrypted payload required for clinical sync in transit'});
-    }
-
+    if (encryptedPayload == null) return _err(HttpStatus.badRequest, 'Encrypted payload required for clinical sync in transit');
     Map<String, dynamic> decrypted;
     try {
       decrypted = (await decryptPayload(encryptedPayload, sessionKey)) as Map<String, dynamic>;
     } catch (_) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Decryption or authentication tag verification failed'});
+      return _err(HttpStatus.badRequest, 'Decryption or authentication tag verification failed');
     }
-
     final rawEvents = decrypted['events'] as List? ?? const [];
     if (rawEvents.length > maxEventsPerBundle) {
-      return _json(response, HttpStatus.badRequest, {'error': 'Bundle exceeds maximum event limit ($maxEventsPerBundle)'});
+      return _err(HttpStatus.badRequest, 'Bundle exceeds maximum event limit ($maxEventsPerBundle)');
     }
     final (events, malformed) = SyncManager.parseEvents(rawEvents);
-    final incomingBundle = _bundleFrom(decrypted, events, fallbackOrigin: peerId);
+    final ingest = await _syncManager.ingestBundle(_bundleFrom(decrypted, events, fallbackOrigin: peerId),
+        authenticatedPeerId: peerId, preRejected: malformed);
+    _logRejected(ingest.rejectedEvents);
 
-    final ingestResult =
-        await _syncManager.ingestBundle(incomingBundle, authenticatedPeerId: peerId, preRejected: malformed);
-    _logRejected(ingestResult.rejectedEvents);
-
-    final acknowledgedEventIds = [...ingestResult.acceptedEventIds, ...ingestResult.duplicateEventIds];
-
-    // One bounded page of our outbox back to the peer, excluding its own events and anything
-    // already sent in this session.
+    final pageEvents = (body['page_events'] as num?)?.toInt().clamp(1, syncPageEvents) ?? syncPageEvents;
+    final pageBytes = (body['page_bytes'] as num?)?.toInt().clamp(10000, syncPageBytes) ?? syncPageBytes;
     final transmitted = session['transmittedOutboxEventIds'] as Set<String>;
     final outBundle = await _syncManager.createOutboxBundle(
       localNodeId: nodeId,
-      maxEvents: syncPageEvents,
-      maxBytes: syncPageBytes,
+      maxEvents: pageEvents,
+      maxBytes: pageBytes,
       excludeEventIds: transmitted,
       excludeActorId: peerId,
     );
     transmitted.addAll(outBundle.events.map((e) => e.eventId));
     final remaining = await _db.getOutboxPage(limit: 1, excludeEventIds: transmitted, excludeActorId: peerId);
-
-    return _json(response, HttpStatus.ok, {
-      'status': 'SUCCESS',
-      'acknowledged_event_ids': acknowledgedEventIds,
-      'inserted_count': ingestResult.acceptedEventIds.length,
-      'duplicate_count': ingestResult.duplicateEventIds.length,
-      'rejected_count': ingestResult.rejectedEvents.length,
-      'divergences_count': ingestResult.divergencesFlagged,
-      'has_more': remaining.isNotEmpty,
-      'encrypted_server_bundle': await encryptPayload(outBundle.toMap(), sessionKey),
+    await _db.updatePeerFields(peerId, {
+      'last_sync_utc': DateTime.now().toUtc().toIso8601String(),
+      'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
     });
+    return (
+      HttpStatus.ok,
+      json.encode({
+        'status': 'SUCCESS',
+        'acknowledged_event_ids': [...ingest.acceptedEventIds, ...ingest.duplicateEventIds],
+        'inserted_count': ingest.acceptedEventIds.length,
+        'duplicate_count': ingest.duplicateEventIds.length,
+        'rejected_count': ingest.rejectedEvents.length,
+        'divergences_count': ingest.divergencesFlagged,
+        'has_more': remaining.isNotEmpty,
+        'encrypted_server_bundle': await encryptPayload(outBundle.toMap(), sessionKey),
+      })
+    );
   }
 
-  Future<void> _handleAck(HttpResponse response, Map<String, dynamic> body, Map<String, dynamic> session) async {
+  Future<(int, String)> _handleAck(Map<String, dynamic> body, Map<String, dynamic> session) async {
     final ackedIds = (body['acknowledged_event_ids'] as List?)?.whereType<String>().toList() ?? [];
     final transmitted = session['transmittedOutboxEventIds'] as Set<String>;
     final verifiedAcks = ackedIds.where(transmitted.contains).toList();
@@ -875,15 +1030,13 @@ class LanSyncService {
       await _db.acknowledgeOutboxEvents(verifiedAcks);
       transmitted.removeAll(verifiedAcks);
     }
-    return _json(response, HttpStatus.ok, {
-      'success': true,
-      'acknowledged': verifiedAcks.length,
-      'rejected_forged': ackedIds.length - verifiedAcks.length,
-    });
+    return (
+      HttpStatus.ok,
+      json.encode({'success': true, 'acknowledged': verifiedAcks.length, 'rejected_forged': ackedIds.length - verifiedAcks.length})
+    );
   }
 
-  PeerScribeSyncBundle _bundleFrom(Map<String, dynamic> m, List events, {required String fallbackOrigin}) =>
-      PeerScribeSyncBundle(
+  PeerScribeSyncBundle _bundleFrom(Map<String, dynamic> m, List events, {required String fallbackOrigin}) => PeerScribeSyncBundle(
         bundleId: m['bundle_id']?.toString() ?? 'bundle_unknown',
         operationId: m['operation_id']?.toString() ?? 'OP_TACTICAL',
         originNodeId: m['origin_node_id']?.toString() ?? fallbackOrigin,
@@ -894,7 +1047,6 @@ class LanSyncService {
       );
 
   void _logRejected(List<Map<String, dynamic>> rejected) {
-    // Diagnostics only: event IDs and reasons, never clinical payloads.
     _rejectedEventsLog.addAll(rejected);
     if (_rejectedEventsLog.length > 500) _rejectedEventsLog.removeRange(0, _rejectedEventsLog.length - 500);
   }
@@ -908,21 +1060,21 @@ class LanSyncService {
     return (a.startsWith('http://') || a.startsWith('https://')) ? a : 'http://$a';
   }
 
-  Future<Map<String, dynamic>> _postJson(HttpClient client, Uri uri, Map<String, dynamic> body,
-      {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 8)}) async {
-    final req = await client.postUrl(uri);
-    req.headers.contentType = ContentType.json;
-    headers.forEach(req.headers.set);
-    req.write(json.encode(body));
-    final res = await req.close().timeout(timeout);
-    final text = await utf8.decodeStream(res);
-    if (res.statusCode != HttpStatus.ok) {
-      throw HttpException('HTTP ${res.statusCode}: $text', uri: uri);
+  /// Quick reachability check of a peer's HTTP server (used to choose Wi-Fi vs Bluetooth).
+  Future<bool> isReachable(String address, {Duration timeout = const Duration(milliseconds: 1500)}) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final req = await client.getUrl(Uri.parse('${normalizeAddress(address)}/api/v1/sync/info'));
+      final res = await req.close().timeout(timeout);
+      await res.drain<void>();
+      return res.statusCode == HttpStatus.ok;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
     }
-    return json.decode(text) as Map<String, dynamic>;
   }
 
-  /// Probes a peer address to query discovery info without authenticating.
   Future<Map<String, dynamic>> probePeer(String peerAddress) async {
     final cleanAddress = normalizeAddress(peerAddress);
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
@@ -939,29 +1091,26 @@ class LanSyncService {
     }
   }
 
-  /// Pairs with a peer using the code shown on the peer's screen. The code itself is never
-  /// transmitted. Returns session credentials including the SAS for visual confirmation.
-  Future<Map<String, dynamic>> pairWithPeer(String peerAddress, String pairingPin) async {
-    final cleanAddress = normalizeAddress(peerAddress);
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+  /// Legacy code-based pairing (PeerScribe desktop 1.1.x). Phones connect with [connect].
+  Future<Map<String, dynamic>> pairWithPeer(String peerAddress, String pairingPin) =>
+      _pairVia(HttpPeerTransport(peerAddress), pairingPin);
+
+  Future<Map<String, dynamic>> _pairVia(PeerTransport t, String pairingPin) async {
     final useIdentity = _identity.isInitialized && _nodeIdOverride == null;
     try {
       final clientEphemeral = await _x25519.newKeyPair();
       final clientPub = await clientEphemeral.extractPublicKey();
       final clientNonceBytes = List<int>.generate(32, (_) => Random.secure().nextInt(256));
-
-      final initData = await _postJson(client, Uri.parse('$cleanAddress/api/v1/sync/pair-init'), {
+      final initData = await t.postJson('/api/v1/sync/pair-init', {
         'client_node_id': nodeId,
         'client_ephemeral_pub': base64.encode(clientPub.bytes),
         'client_nonce': base64.encode(clientNonceBytes),
         if (useIdentity) 'client_identity_pub': _identity.publicKeyBase64,
       });
-
       final serverNodeId = initData['server_node_id'] as String;
       final handshakeId = initData['handshake_id'] as String;
       final serverIdentityPub = initData['server_identity_pub'] as String?;
-      if (serverIdentityPub != null &&
-          NodeIdentity.nodeIdForPublicKey(base64.decode(serverIdentityPub)) != serverNodeId) {
+      if (serverIdentityPub != null && NodeIdentity.nodeIdForPublicKey(base64.decode(serverIdentityPub)) != serverNodeId) {
         throw const HttpException('Peer identity key does not match its node ID');
       }
       final sharedDH = await (await _x25519.sharedSecretKey(
@@ -970,7 +1119,6 @@ class LanSyncService {
             type: crypto_pkg.KeyPairType.x25519),
       ))
           .extractBytes();
-
       final derived = deriveHandshakeKeys(
         sharedDH: sharedDH,
         clientNonce: clientNonceBytes,
@@ -980,8 +1128,7 @@ class LanSyncService {
         pairingPin: pairingPin,
       );
       final confirmKey = derived['confirmKey'] as List<int>;
-
-      final confirmData = await _postJson(client, Uri.parse('$cleanAddress/api/v1/sync/pair-confirm'), {
+      final confirmData = await t.postJson('/api/v1/sync/pair-confirm', {
         'handshake_id': handshakeId,
         'client_node_id': nodeId,
         'client_proof': base64.encode(computeAuthProof(confirmKey, 'CLIENT-PROOF', handshakeId, nodeId, serverNodeId)),
@@ -990,105 +1137,135 @@ class LanSyncService {
           'client_identity_proof':
               base64.encode(computeIdentityProof(confirmKey, 'CLIENT', handshakeId, _identity.publicKeyBase64)),
       });
-
-      final expectedServerProof = computeAuthProof(confirmKey, 'SERVER-PROOF', handshakeId, serverNodeId, nodeId);
-      if (!timingSafeEquals(base64.decode(confirmData['server_proof'] as String), expectedServerProof)) {
+      if (!timingSafeEquals(base64.decode(confirmData['server_proof'] as String),
+          computeAuthProof(confirmKey, 'SERVER-PROOF', handshakeId, serverNodeId, nodeId))) {
         throw const HttpException('Peer identity verification failed: Server authentication proof mismatch');
       }
       if (serverIdentityPub != null) {
         final p = confirmData['server_identity_proof'] as String?;
-        if (p == null ||
-            !timingSafeEquals(base64.decode(p), computeIdentityProof(confirmKey, 'SERVER', handshakeId, serverIdentityPub))) {
+        if (p == null || !timingSafeEquals(base64.decode(p), computeIdentityProof(confirmKey, 'SERVER', handshakeId, serverIdentityPub))) {
           throw const HttpException('Peer identity key was not bound to the pairing code');
         }
       }
-
-      final uri = Uri.parse(cleanAddress);
-      await _storeAuthorizedPeer(
+      final uri = t is HttpPeerTransport ? Uri.parse(t.baseUrl) : null;
+      await _storePeer(
         peerNodeId: serverNodeId,
-        address: uri.host,
-        port: uri.port,
+        address: uri?.host,
+        port: uri?.port,
         identityPub: serverIdentityPub,
+        medium: 'LAN',
       );
-
-      final sessionCreds = {
+      final creds = {
         'sessionId': confirmData['session_id'],
         'sessionToken': base64.encode(derived['sessionToken'] as List<int>),
         'sessionKey': derived['sessionKey'] as List<int>,
         'serverNodeId': serverNodeId,
-        'peerAddress': cleanAddress,
+        'peerAddress': t.key,
         'pairedAt': DateTime.now().millisecondsSinceEpoch,
         'sas': derived['sas'],
         'identityPinned': serverIdentityPub != null,
       };
-      _clientSessions[cleanAddress] = sessionCreds;
-      return sessionCreds;
-    } finally {
-      client.close();
-    }
-  }
-
-  /// Opens a session with an already-authorized peer using signed re-authentication.
-  Future<Map<String, dynamic>> reauthenticate(String peerAddress, String peerNodeId) async {
-    final peer = await _db.getPeer(peerNodeId);
-    if (peer == null || peer['node_id'] != peerNodeId) throw StateError('Unknown peer $peerNodeId');
-    if ((peer['revoked'] as int? ?? 0) != 0) throw PeerRevokedException(peerNodeId);
-    final pinned = peer['identity_public_key'] as String?;
-    if (pinned == null) throw StateError('Peer $peerNodeId has no pinned identity; pair with a code');
-
-    final cleanAddress = normalizeAddress(peerAddress);
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
-    try {
-      final eph = await _x25519.newKeyPair();
-      final ephB64 = base64.encode((await eph.extractPublicKey()).bytes);
-      final nonceB64 = base64.encode(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
-      final ts = DateTime.now().toUtc().toIso8601String();
-      final sig = await _identity.sign(_reauthTranscript('CLIENT', nodeId, peerNodeId, ephB64, nonceB64, '', '', ts));
-
-      final data = await _postJson(client, Uri.parse('$cleanAddress/api/v1/sync/reauth'), {
-        'client_node_id': nodeId,
-        'client_ephemeral_pub': ephB64,
-        'client_nonce': nonceB64,
-        'timestamp': ts,
-        'client_signature': base64.encode(sig),
-      });
-      if (data['server_node_id'] != peerNodeId) throw const HttpException('Peer answered with a different identity');
-      final serverEph = data['server_ephemeral_pub'] as String;
-      final serverNonce = data['server_nonce'] as String;
-      final ok = await NodeIdentity.verify(
-        _reauthTranscript('SERVER', nodeId, peerNodeId, ephB64, nonceB64, serverEph, serverNonce, ts),
-        base64.decode(data['server_signature'] as String),
-        base64.decode(pinned),
-      );
-      if (!ok) throw const HttpException('Peer failed identity verification (pinned key mismatch)');
-
-      final shared = await (await _x25519.sharedSecretKey(
-        keyPair: eph,
-        remotePublicKey: crypto_pkg.SimplePublicKey(base64.decode(serverEph), type: crypto_pkg.KeyPairType.x25519),
-      ))
-          .extractBytes();
-      final keys = deriveReauthKeys(
-        sharedDH: shared,
-        clientNonce: base64.decode(nonceB64),
-        serverNonce: base64.decode(serverNonce),
-        clientNodeId: nodeId,
-        serverNodeId: peerNodeId,
-      );
-      final creds = {
-        'sessionId': data['session_id'],
-        'sessionToken': base64.encode(keys['sessionToken']!),
-        'sessionKey': keys['sessionKey']!,
-        'serverNodeId': peerNodeId,
-        'peerAddress': cleanAddress,
-        'pairedAt': DateTime.now().millisecondsSinceEpoch,
-        'identityPinned': true,
-      };
-      _clientSessions[cleanAddress] = creds;
+      _clientSessions[t.key] = creds;
       return creds;
     } finally {
-      client.close();
+      t.close();
     }
   }
+
+  /// Connects to a peer without any code: mutual identity proof, pinned on first contact.
+  /// Fails if the peer is blocked here, or if it is unknown and auto-connect is off here
+  /// (unless the user allowed it).
+  Future<Map<String, dynamic>> connect(PeerTransport t, {String? expectedPeerNodeId}) async {
+    if (expectedPeerNodeId != null && await isPeerBlocked(expectedPeerNodeId)) throw PeerRevokedException(expectedPeerNodeId);
+    if (!_identity.isInitialized) throw StateError('Identity not initialized');
+    final eph = await _x25519.newKeyPair();
+    final ephB64 = base64.encode((await eph.extractPublicKey()).bytes);
+    final nonceB64 = base64.encode(List<int>.generate(32, (_) => Random.secure().nextInt(256)));
+    final ts = DateTime.now().toUtc().toIso8601String();
+    final target = expectedPeerNodeId ?? '';
+    final sig = await _identity.sign(_reauthTranscript('CLIENT', nodeId, target, ephB64, nonceB64, '', '', ts));
+
+    // The signed transcript names the server. When the server is not yet known (first contact
+    // over Wi-Fi by address), ask it for its node id first.
+    Map<String, dynamic> data;
+    String serverNodeId = target;
+    if (serverNodeId.isEmpty) {
+      final info = t is HttpPeerTransport ? await probePeer(t.baseUrl) : null;
+      serverNodeId = info?['nodeId'] as String? ?? '';
+      if (serverNodeId.isEmpty) throw const HttpException('Could not identify the peer');
+      if (await isPeerBlocked(serverNodeId)) throw PeerRevokedException(serverNodeId);
+      return connect(t, expectedPeerNodeId: serverNodeId);
+    }
+    data = await t.postJson('/api/v1/sync/hello', {
+      'client_node_id': nodeId,
+      'client_identity_pub': _identity.publicKeyBase64,
+      'client_ephemeral_pub': ephB64,
+      'client_nonce': nonceB64,
+      'timestamp': ts,
+      'client_signature': base64.encode(sig),
+      'client_port': _port,
+    });
+    if (data['server_node_id'] != serverNodeId) throw const HttpException('Peer answered with a different identity');
+
+    final local = await _db.getPeer(serverNodeId);
+    final pinned = (local != null && local['node_id'] == serverNodeId) ? local['identity_public_key'] as String? : null;
+    final presented = data['server_identity_pub'] as String?;
+    final pubB64 = pinned ?? presented;
+    if (pubB64 == null) throw const HttpException('Peer did not present an identity key');
+    if (pinned != null && presented != null && presented != pinned) throw const HttpException('Peer identity key changed');
+    final pub = base64.decode(pubB64);
+    if (NodeIdentity.nodeIdForPublicKey(pub) != serverNodeId) throw const HttpException('Peer key does not match its node id');
+    if (pinned == null && !await _mayAccept(serverNodeId)) {
+      throw const HttpException('Auto-connect is off: allow this device first');
+    }
+    final serverEph = data['server_ephemeral_pub'] as String;
+    final serverNonce = data['server_nonce'] as String;
+    final ok = await NodeIdentity.verify(
+      _reauthTranscript('SERVER', nodeId, serverNodeId, ephB64, nonceB64, serverEph, serverNonce, ts),
+      base64.decode(data['server_signature'] as String),
+      pub,
+    );
+    if (!ok) throw const HttpException('Peer failed identity verification');
+
+    final shared = await (await _x25519.sharedSecretKey(
+      keyPair: eph,
+      remotePublicKey: crypto_pkg.SimplePublicKey(base64.decode(serverEph), type: crypto_pkg.KeyPairType.x25519),
+    ))
+        .extractBytes();
+    final keys = deriveReauthKeys(
+      sharedDH: shared,
+      clientNonce: base64.decode(nonceB64),
+      serverNonce: base64.decode(serverNonce),
+      clientNodeId: nodeId,
+      serverNodeId: serverNodeId,
+    );
+    final uri = t is HttpPeerTransport ? Uri.parse(t.baseUrl) : null;
+    await _storePeer(
+      peerNodeId: serverNodeId,
+      address: uri?.host,
+      port: uri?.port,
+      bleAddress: t is BlePeerTransport ? t.address : null,
+      identityPub: pubB64,
+      medium: t.kind == 'BLUETOOTH' ? 'BLE' : 'LAN',
+    );
+    final creds = {
+      'sessionId': data['session_id'],
+      'sessionToken': base64.encode(keys['sessionToken']!),
+      'sessionKey': keys['sessionKey']!,
+      'serverNodeId': serverNodeId,
+      'peerAddress': t.key,
+      'pairedAt': DateTime.now().millisecondsSinceEpoch,
+      'identityPinned': true,
+      'sas': verificationCode(shared, base64.decode(nonceB64), base64.decode(serverNonce)),
+      'firstContact': pinned == null,
+    };
+    _clientSessions[t.key] = creds;
+    return creds;
+  }
+
+  /// Back-compat alias (v1.2.0).
+  Future<Map<String, dynamic>> reauthenticate(String peerAddress, String peerNodeId) =>
+      connect(HttpPeerTransport(peerAddress), expectedPeerNodeId: peerNodeId);
 
   Map<String, String> _authHeaders(Map<String, dynamic> session) => {
         'X-PeerScribe-Session': session['sessionId'] as String,
@@ -1098,54 +1275,56 @@ class LanSyncService {
         'X-PeerScribe-Timestamp': DateTime.now().toUtc().toIso8601String(),
       };
 
-  /// Synchronizes bidirectionally with a peer, page by page, until both outboxes are drained.
-  ///
-  /// Requires either an existing session, a pairing code, or that the peer is already
-  /// authorized with a pinned identity (signed re-authentication). Never syncs with an
-  /// unknown peer (PS-002).
-  Future<LanSyncResult> syncWithPeer(String peerAddress, {String? pairingPin, String? expectedPeerNodeId}) async {
-    final cleanAddress = normalizeAddress(peerAddress);
-    LanSyncResult fail(String msg) => LanSyncResult(
-        success: false, peerAddress: cleanAddress, errorMessage: msg, timestamp: DateTime.now().toUtc().toIso8601String());
+  /// Wi-Fi/hotspot sync by address (no code needed between phones; [pairingPin] only for
+  /// legacy desktop peers).
+  Future<LanSyncResult> syncWithPeer(String peerAddress, {String? pairingPin, String? expectedPeerNodeId}) {
+    return syncVia(HttpPeerTransport(peerAddress), pairingPin: pairingPin, expectedPeerNodeId: expectedPeerNodeId);
+  }
 
-    Map<String, dynamic>? session = _clientSessions[cleanAddress];
+  /// Bidirectional, paged sync over any transport.
+  Future<LanSyncResult> syncVia(PeerTransport t, {String? pairingPin, String? expectedPeerNodeId}) async {
+    LanSyncResult fail(String msg, {String? peer}) => LanSyncResult(
+        success: false,
+        peerAddress: t.key,
+        peerNodeId: peer ?? expectedPeerNodeId,
+        transport: t.kind,
+        errorMessage: msg,
+        timestamp: DateTime.now().toUtc().toIso8601String());
+
+    Map<String, dynamic>? session = _clientSessions[t.key];
     if (session != null && !await isPeerAuthorized(session['serverNodeId'] as String)) {
-      _clientSessions.remove(cleanAddress);
+      _clientSessions.remove(t.key);
       session = null;
     }
     try {
       if (session == null) {
         if (pairingPin != null && pairingPin.isNotEmpty) {
-          session = await pairWithPeer(cleanAddress, pairingPin);
-        } else if (expectedPeerNodeId != null && await isPeerAuthorized(expectedPeerNodeId)) {
-          session = await reauthenticate(cleanAddress, expectedPeerNodeId);
+          session = await _pairVia(t is HttpPeerTransport ? HttpPeerTransport(t.baseUrl) : t, pairingPin);
         } else {
-          return fail('Cannot synchronize with unpaired peer $cleanAddress without a pairing PIN');
+          session = await connect(t, expectedPeerNodeId: expectedPeerNodeId);
         }
       }
     } on PeerRevokedException catch (e) {
       return fail(e.toString());
     } catch (e) {
-      return fail('Pairing failed: $e');
+      return fail('Could not connect: ${_friendly(e)}');
     }
 
     final serverNodeId = session['serverNodeId'] as String;
     if (expectedPeerNodeId != null && serverNodeId != expectedPeerNodeId) {
-      _clientSessions.remove(cleanAddress);
-      return fail('Peer at $cleanAddress is $serverNodeId, expected $expectedPeerNodeId');
+      _clientSessions.remove(t.key);
+      return fail('Peer at ${t.key} is $serverNodeId, expected $expectedPeerNodeId');
     }
 
     final sessionKey = session['sessionKey'] as List<int>;
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     var sent = 0, received = 0, rejectedRemote = 0, divergences = 0;
     final sentIds = <String>{};
-
     try {
       for (var round = 0; round < maxSyncRounds; round++) {
         final bundle = await _syncManager.createOutboxBundle(
           localNodeId: nodeId,
-          maxEvents: syncPageEvents,
-          maxBytes: syncPageBytes,
+          maxEvents: t.pageEvents,
+          maxBytes: t.pageBytes,
           excludeEventIds: sentIds,
           excludeActorId: serverNodeId,
         );
@@ -1154,24 +1333,26 @@ class LanSyncService {
 
         Map<String, dynamic> resp;
         try {
-          resp = await _postJson(
-            client,
-            Uri.parse('$cleanAddress/api/v1/sync/bundle'),
+          resp = await t.postJson(
+            '/api/v1/sync/bundle',
             {
               'session_id': session['sessionId'],
               'sender_node_id': nodeId,
+              'page_events': t.pageEvents,
+              'page_bytes': t.pageBytes,
               'encrypted_payload': await encryptPayload(bundle.toMap(), sessionKey),
             },
             headers: _authHeaders(session),
-            timeout: const Duration(seconds: 20),
+            timeout: const Duration(seconds: 30),
           );
         } on HttpException catch (e) {
           await _db.markOutboxAttemptFailed(pageIds, reason: 'HTTP');
-          if (e.message.startsWith('HTTP 401') || e.message.startsWith('HTTP 403')) _clientSessions.remove(cleanAddress);
+          if (e.message.startsWith('HTTP 401') || e.message.startsWith('HTTP 403')) _clientSessions.remove(t.key);
           return LanSyncResult(
             success: false,
-            peerAddress: cleanAddress,
+            peerAddress: t.key,
             peerNodeId: serverNodeId,
+            transport: t.kind,
             eventsSent: sent,
             eventsReceived: received,
             errorMessage: 'Peer rejected sync: ${e.message.split(':').first}',
@@ -1201,10 +1382,9 @@ class LanSyncService {
           final clientAcks = [...r.acceptedEventIds, ...r.duplicateEventIds];
           if (clientAcks.isNotEmpty) {
             try {
-              await _postJson(client, Uri.parse('$cleanAddress/api/v1/sync/ack'), {'acknowledged_event_ids': clientAcks},
-                  headers: _authHeaders(session));
+              await t.postJson('/api/v1/sync/ack', {'acknowledged_event_ids': clientAcks}, headers: _authHeaders(session));
             } catch (_) {
-              // Peer keeps those events queued and offers them again next time.
+              // The peer keeps those events queued and offers them again next time.
             }
           }
         }
@@ -1221,11 +1401,11 @@ class LanSyncService {
         'next_retry_utc': null,
       });
       _peersChanged.add(null);
-
       return LanSyncResult(
         success: true,
-        peerAddress: cleanAddress,
+        peerAddress: t.key,
         peerNodeId: serverNodeId,
+        transport: t.kind,
         eventsSent: sent,
         eventsReceived: received,
         eventsRejected: rejectedRemote,
@@ -1233,17 +1413,29 @@ class LanSyncService {
         timestamp: DateTime.now().toUtc().toIso8601String(),
       );
     } catch (e) {
+      _clientSessions.remove(t.key);
       return LanSyncResult(
         success: false,
-        peerAddress: cleanAddress,
+        peerAddress: t.key,
         peerNodeId: serverNodeId,
+        transport: t.kind,
         eventsSent: sent,
         eventsReceived: received,
-        errorMessage: 'Sync interrupted: ${e.runtimeType}',
+        errorMessage: 'Sync interrupted: ${_friendly(e)}',
         timestamp: DateTime.now().toUtc().toIso8601String(),
       );
     } finally {
-      client.close();
+      t.close();
     }
+  }
+
+  static String _friendly(Object e) {
+    final s = e.toString();
+    if (s.contains('SocketException') || s.contains('Connection refused') || s.contains('timed out')) {
+      return 'device not reachable';
+    }
+    final m = RegExp(r'"error":"([^"]+)"').firstMatch(s);
+    if (m != null) return m.group(1)!;
+    return s.replaceFirst('HttpException: ', '').replaceFirst('BleLinkException: ', '');
   }
 }

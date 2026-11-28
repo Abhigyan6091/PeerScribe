@@ -7,7 +7,8 @@ import '../protocol/event_model.dart';
 ///   v1 (<= 1.1.3): events, outbox, operations, personal_profile, peers (unused)
 ///   v2 (1.2.0):    peers gains identity_public_key / authorized_at_utc / revoked /
 ///                  last_sync_utc / retry_count / next_retry_utc; idx_events_actor added.
-const int databaseSchemaVersion = 2;
+///   v3 (1.2.1):    peers gains ble_address (last Bluetooth address the peer was seen at).
+const int databaseSchemaVersion = 3;
 
 /// Database Helper providing durable SQLite persistence with append-only immutable events,
 /// outbox queuing, idempotent duplicate rejection, and strict isolation between
@@ -82,10 +83,17 @@ class DatabaseHelper {
   static Future<void> _onCreate(Database db, int version) async {
     await _createV1(db);
     await _migrateV1toV2(db);
+    await _migrateV2toV3(db);
   }
 
   static Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 2) await _migrateV1toV2(db);
+    if (oldVersion < 3) await _migrateV2toV3(db);
+  }
+
+  static Future<void> _migrateV2toV3(Database db) async {
+    final cols = (await db.rawQuery('PRAGMA table_info(peers)')).map((r) => r['name']).toSet();
+    if (!cols.contains('ble_address')) await db.execute('ALTER TABLE peers ADD COLUMN ble_address TEXT');
   }
 
   static Future<void> _createV1(Database db) async {

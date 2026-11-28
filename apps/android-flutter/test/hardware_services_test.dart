@@ -13,6 +13,7 @@ import 'package:peerscribe_mobile/core/location/gps_service.dart';
 import 'package:peerscribe_mobile/core/location/particle_filter_service.dart';
 import 'package:peerscribe_mobile/core/media/camera_photo_service.dart';
 import 'package:peerscribe_mobile/core/sync/ble_mesh_service.dart';
+import 'package:peerscribe_mobile/core/sync/lan_sync_service.dart';
 import 'package:peerscribe_mobile/core/sync/mdns_discovery_service.dart';
 
 void main() {
@@ -33,10 +34,11 @@ void main() {
         calls.add(c);
         return 'STARTED';
       });
-      final status = await BleMeshService().startAdvertising(localNodeId: 'node_abc', port: 4322, ipAddress: '192.168.1.20');
+      final status = await BleMeshService().startAdvertising(localNodeId: 'node_abc', port: 4322, ipAddresses: ['192.168.1.20']);
       expect(status, BleStartStatus.started);
       final payload = jsonDecode((calls.single.arguments as Map)['payload'] as String) as Map;
-      expect(payload.keys.toSet(), {'v', 'id', 'p', 'ip'});
+      expect(payload.keys.toSet(), {'v', 'id', 'p', 'ips'});
+      expect(payload['ips'], ['192.168.1.20']);
       expect(payload.toString().toLowerCase(), isNot(contains('pin')));
       await BleMeshService().stop();
     });
@@ -45,7 +47,7 @@ void main() {
       messenger.setMockMethodCallHandler(ble, (c) async => c.method == 'startScanning' ? 'PERMISSION_DENIED' : 'BLUETOOTH_OFF');
       expect(await BleMeshService().startScanning(), BleStartStatus.permissionDenied);
       expect(BleMeshService().isScanning, isFalse);
-      expect(await BleMeshService().startAdvertising(localNodeId: 'n', port: 1, ipAddress: '10.0.0.1'), BleStartStatus.bluetoothOff);
+      expect(await BleMeshService().startAdvertising(localNodeId: 'n', port: 1, ipAddresses: ['10.0.0.1']), BleStartStatus.bluetoothOff);
       await BleMeshService().stop();
     });
 
@@ -63,6 +65,24 @@ void main() {
       BleMeshService().handleBeacon('not json', -50);
       BleMeshService().handleBeacon(jsonEncode({'p': 1}), -50);
       expect(BleMeshService().discoveredPeers.where((p) => p.nodeId.isEmpty), isEmpty);
+    });
+  });
+
+  group('Advertised addresses (field bug: cellular IP advertised)', () {
+    test('cellular interfaces are never advertised; Wi-Fi and hotspot interfaces are', () {
+      for (final cellular in ['rmnet_data0', 'rmnet_data2', 'ccmni0', 'v4-rmnet_data0', 'clat4', 'dummy0', 'tun0', 'ppp0']) {
+        expect(isLocalNetworkInterface(cellular), isFalse, reason: cellular);
+      }
+      for (final local in ['wlan0', 'wlan1', 'swlan0', 'ap0', 'ap_br_wlan2', 'softap0', 'p2p-wlan0-0', 'eth0', 'Wi-Fi']) {
+        expect(isLocalNetworkInterface(local), isTrue, reason: local);
+      }
+    });
+
+    test('private ranges are recognised', () {
+      expect(isPrivateIPv4('192.168.43.1'), isTrue);
+      expect(isPrivateIPv4('10.50.37.137'), isTrue); // also private, but only ever taken from Wi-Fi interfaces
+      expect(isPrivateIPv4('172.20.10.2'), isTrue);
+      expect(isPrivateIPv4('100.64.1.2'), isFalse);
     });
   });
 
