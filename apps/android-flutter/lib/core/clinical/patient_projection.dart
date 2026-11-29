@@ -37,6 +37,9 @@ class ProjectedPatient {
   final String patientId;
   final String operationId;
   final String ephemeralId;
+  /// Node that created the casualty record, and the id of that PATIENT_CREATED event.
+  final String createdBy;
+  final String creationEventId;
   String activeTriage; // RED | YELLOW | GREEN | BLACK | UNASSESSED | CONFLICT
   String triageDisplayLabel;
   String divergenceState; // 'NONE' | 'DETECTED' | 'ACKNOWLEDGED' | 'RESOLVED'
@@ -61,6 +64,8 @@ class ProjectedPatient {
     required this.patientId,
     required this.operationId,
     required this.ephemeralId,
+    this.createdBy = '',
+    this.creationEventId = '',
     this.activeTriage = 'UNASSESSED',
     this.triageDisplayLabel = 'UNASSESSED',
     this.divergenceState = 'NONE',
@@ -122,6 +127,8 @@ class ProjectedPatient {
       patientId: creationEvent.entityId,
       operationId: creationEvent.operationId,
       ephemeralId: creationEvent.payload['ephemeral_id']?.toString() ?? 'UNKNOWN-00',
+      createdBy: creationEvent.actorId,
+      creationEventId: creationEvent.eventId,
       createdAtUtc: creationEvent.occurredAtUtc,
       updatedAtUtc: creationEvent.occurredAtUtc,
       vectorClock: {},

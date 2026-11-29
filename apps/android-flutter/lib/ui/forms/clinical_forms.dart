@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/ai/clinical_voice_extractor.dart';
 import '../../core/ai/speech_input_service.dart';
 import '../../core/clinical/start_triage_engine.dart';
 import '../theme.dart';
@@ -353,6 +354,19 @@ class _ObservationFormState extends State<ObservationForm> {
   double? confidence;
   String? speechStatus;
   String? error;
+  VoiceExtraction extraction = const VoiceExtraction();
+  bool saveExtracted = true;
+
+  @override
+  void initState() {
+    super.initState();
+    text.addListener(_reExtract);
+  }
+
+  void _reExtract() {
+    final e = ClinicalVoiceExtractor.extract(text.text);
+    if (e.summary().join('|') != extraction.summary().join('|')) setState(() => extraction = e);
+  }
 
   @override
   void dispose() {
@@ -399,7 +413,7 @@ class _ObservationFormState extends State<ObservationForm> {
   @override
   Widget build(BuildContext context) {
     return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      _title('CLINICAL OBSERVATION'),
+      _title('VOICE NOTE / OBSERVATION'),
       TextField(
         key: const Key('observation_text'),
         controller: text,
@@ -418,8 +432,37 @@ class _ObservationFormState extends State<ObservationForm> {
           padding: const EdgeInsets.only(top: 6),
           child: Text(speechStatus!, style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
         ),
+      if (!extraction.isEmpty)
+        Container(
+          key: const Key('voice_extraction'),
+          margin: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: TacticalTheme.surfaceVariant,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: TacticalTheme.primary.withValues(alpha: 0.5)),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('FOUND IN THE NOTE (on-device, offline)',
+                style: TextStyle(color: TacticalTheme.primary, fontSize: 11, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              for (final c in extraction.summary())
+                Chip(label: Text(c, style: const TextStyle(fontSize: 11)), visualDensity: VisualDensity.compact),
+            ]),
+            CheckboxListTile(
+              key: const Key('voice_save_extracted'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: saveExtracted,
+              onChanged: (v) => setState(() => saveExtracted = v ?? false),
+              title: const Text('Also save these as vitals / injuries / allergies', style: TextStyle(fontSize: 12)),
+              subtitle: const Text('Check them against what you said before saving.', style: TextStyle(fontSize: 11)),
+            ),
+          ]),
+        ),
       if (error != null) _errors([error!]),
-      _submit('SAVE OBSERVATION', () {
+      _submit('SAVE VOICE NOTE', () {
         final t = text.text.trim();
         if (t.isEmpty) {
           setState(() => error = 'Observation text is empty');
@@ -429,6 +472,7 @@ class _ObservationFormState extends State<ObservationForm> {
           'text': t,
           'source': usedSpeech ? 'SPEECH_RECOGNITION_REVIEWED' : 'MANUAL_ENTRY',
           if (usedSpeech && confidence != null) 'speech_confidence': double.parse(confidence!.toStringAsFixed(2)),
+          if (saveExtracted && !extraction.isEmpty) '_extraction': extraction,
         });
       }, key: const Key('observation_submit')),
     ]);

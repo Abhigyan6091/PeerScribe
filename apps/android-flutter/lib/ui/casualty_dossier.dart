@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../core/ai/clinical_voice_extractor.dart';
 import '../core/clinical/allergy_checker.dart';
 import '../core/clinical/patient_projection.dart';
+import '../core/identity/node_identity.dart';
 import '../core/location/gps_service.dart';
 import '../core/media/camera_photo_service.dart';
 import '../core/protocol/event_factory.dart';
@@ -100,7 +102,46 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
   Future<void> _observation() async {
     if (!_guard('OBSERVATION_RECORDED')) return;
     final r = await showObservationForm(context);
-    if (r != null) await _record('OBSERVATION_RECORDED', r, success: 'Observation recorded');
+    if (r == null) return;
+    final extraction = r.remove('_extraction') as VoiceExtraction?;
+    if (!await _record('OBSERVATION_RECORDED', r, success: 'Voice note saved')) return;
+    if (extraction == null) return;
+
+    // Values found in the note, confirmed by the responder in the form.
+    final saved = <String>[];
+    final skipped = <String>[];
+    Future<void> save(String type, Map<String, dynamic> payload, String label) async {
+      try {
+        await _factory.record(entityId: widget.patientId, eventType: type, payload: payload);
+        saved.add(label);
+      } on EventAuthorizationException {
+        skipped.add('$label (role not allowed)');
+      } catch (_) {
+        skipped.add(label);
+      }
+    }
+
+    if (extraction.hasVitals) {
+      final (vitals, errors) = validateVitals(extraction.vitalsAsText(), avpu: extraction.avpu);
+      if (errors.isEmpty && vitals.isNotEmpty) {
+        await save('VITALS_RECORDED', {...vitals, 'source': 'VOICE_NOTE_EXTRACTION'}, 'vitals');
+      } else if (errors.isNotEmpty) {
+        skipped.add('vitals (${errors.first})');
+      }
+    }
+    for (final i in extraction.injuries) {
+      await save('INJURY_RECORDED', {'description': i, 'source': 'VOICE_NOTE_EXTRACTION'}, 'injury');
+    }
+    for (final a in extraction.allergies) {
+      await save('ALLERGY_RECORDED', {'allergy': a, 'source': 'VOICE_NOTE_EXTRACTION'}, 'allergy "$a"');
+    }
+    await _load();
+    if (saved.isNotEmpty || skipped.isNotEmpty) {
+      _snack([
+        if (saved.isNotEmpty) 'Also saved: ${saved.join(', ')}',
+        if (skipped.isNotEmpty) 'Not saved: ${skipped.join(', ')}',
+      ].join('. '), color: skipped.isEmpty ? TacticalTheme.triageGreen : null);
+    }
   }
 
   Future<void> _allergy() async {
@@ -275,36 +316,13 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
                 ),
               ]),
             ),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('CURRENT TRIAGE', style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11)),
-                const SizedBox(height: 4),
-                Row(children: [
-                  CircleAvatar(radius: 8, backgroundColor: TacticalTheme.getTriageColor(p.activeTriage)),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(p.triageDisplayLabel,
-                        key: const Key('triage_label'),
-                        style: TextStyle(
-                            color: TacticalTheme.getTriageColor(p.activeTriage), fontSize: 20, fontWeight: FontWeight.bold)),
-                  ),
-                ]),
-                if (p.details.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(p.details.entries.map((e) => '${e.key.replaceAll('_', ' ')}: ${e.value}').join(' • '),
-                      style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
-                ],
-              ]),
-            ),
-          ),
+          _header(p),
           const SizedBox(height: 8),
           // PS-039: actions wrap onto several lines on narrow screens instead of overflowing.
           Wrap(spacing: 8, runSpacing: 8, children: [
             _action('TRIAGE', Icons.medical_services_outlined, _triage, 'act_triage'),
             _action('VITALS', Icons.monitor_heart_outlined, _vitals, 'act_vitals'),
-            _action('NOTE', Icons.mic, _observation, 'act_note'),
+            _action('VOICE NOTE', Icons.mic, _observation, 'act_note'),
             _action('ALLERGY', Icons.warning_amber, _allergy, 'act_allergy'),
             _action('INJURY', Icons.healing, _injury, 'act_injury'),
             _action('MEDS', Icons.medication_outlined, _medication, 'act_meds'),
@@ -344,6 +362,80 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
       ),
     );
   }
+
+  /// Casualty heading: triage band with its START meaning, tag, identity details and origin.
+  Widget _header(ProjectedPatient p) {
+    final cat = p.activeTriage;
+    final color = TacticalTheme.getTriageColor(cat);
+    final on = TacticalTheme.onTriage(cat);
+    final me = NodeIdentity().isInitialized ? NodeIdentity().nodeId : '';
+    final d = p.details;
+    final who = [
+      if (d['name'] != null) d['name'].toString(),
+      if (d['estimated_age'] != null) '~${d['estimated_age']} y',
+      if (d['sex'] != null) d['sex'].toString(),
+    ].join(' • ');
+    return Card(
+      key: const Key('casualty_header'),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: color, width: 2)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          color: color,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(children: [
+            Icon(TacticalTheme.triageIcon(cat), color: on, size: 32),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(TacticalTheme.triageLabel(cat),
+                    key: const Key('triage_label'),
+                    style: TextStyle(color: on, fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 0.5)),
+                if (p.hasConflict)
+                  Text(p.divergentCategories.join(' vs '), style: TextStyle(color: on, fontSize: 13, fontWeight: FontWeight.bold)),
+              ]),
+            ),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(p.ephemeralId, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold, letterSpacing: 1)),
+            if (who.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(who, style: const TextStyle(color: TacticalTheme.textPrimary, fontSize: 15)),
+              ),
+            if (d['description'] != null)
+              Text(d['description'].toString(), style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 13)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 14, runSpacing: 4, children: [
+              _fact(Icons.schedule, 'Created ${formatUtcDateTime(p.createdAtUtc)}'),
+              _fact(p.createdBy == me ? Icons.phone_android : Icons.call_received,
+                  p.createdBy == me ? 'Created on this phone' : 'Received from ${shortNodeId(p.createdBy)}'),
+              if (p.knownAllergies.isNotEmpty) _fact(Icons.warning_amber, 'Allergies: ${p.knownAllergies.join(', ')}', color: TacticalTheme.triageRed),
+              if (p.vitals.isNotEmpty) _fact(Icons.monitor_heart, 'Last vitals ${formatUtcTime(p.vitals.last['timestamp']?.toString())} UTC'),
+            ]),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  /// Icon + text that wraps onto the next line on narrow phones instead of overflowing.
+  Widget _fact(IconData icon, String text, {Color? color}) => Text.rich(
+        TextSpan(children: [
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Icon(icon, size: 14, color: color ?? TacticalTheme.textMuted),
+            ),
+          ),
+          TextSpan(text: text),
+        ]),
+        style: TextStyle(color: color ?? TacticalTheme.textSecondary, fontSize: 12),
+      );
 
   static String _sourceLabel(String? s) => switch (s) {
         'MANUAL_ENTRY' => 'typed',

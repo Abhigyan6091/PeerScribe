@@ -69,10 +69,12 @@ class NetworkController {
   NetworkController._internal();
 
   static const MethodChannel _serviceChannel = MethodChannel('com.peerscribe.mesh/service');
-  static const Duration tickInterval = Duration(seconds: 20);
+  /// Auto sync: every 30 s with all nearby PeerScribe phones.
+  static const Duration tickInterval = Duration(seconds: 30);
   static const Duration baseBackoff = Duration(seconds: 15);
-  static const Duration maxBackoff = Duration(minutes: 5);
-  static const Duration idlePullInterval = Duration(minutes: 1);
+  static const Duration maxBackoff = Duration(minutes: 2);
+  /// Below the tick interval so each 30 s pass syncs every nearby phone.
+  static const Duration idlePullInterval = Duration(seconds: 20);
   /// How long the higher-id phone waits for the lower-id phone to dial first.
   Duration tieBreakWait = const Duration(seconds: 25);
 

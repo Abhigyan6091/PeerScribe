@@ -407,6 +407,13 @@ class DatabaseHelper {
     return page;
   }
 
+  /// IDs of events still waiting to be delivered to any peer.
+  Future<Set<String>> getOutboxEventIds() async {
+    final db = await getDatabase();
+    final rows = await db.query('outbox', columns: ['event_id']);
+    return rows.map((r) => r['event_id'] as String).toSet();
+  }
+
   /// Returns the count of events currently queued in the outbox without loading them into memory.
   Future<int> getOutboxCount() async {
     final db = await getDatabase();
