@@ -60,7 +60,14 @@ class PermissionsService {
     return [Permission.locationWhenInUse];
   }
 
+  /// Desktop (the same app on a laptop): microphone/camera are handled by the OS; Bluetooth,
+  /// location and notifications are phone-only features.
+  bool get _isDesktop => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  CapabilityState _desktopState(AppCapability c) =>
+      (c == AppCapability.microphone || c == AppCapability.camera) ? CapabilityState.granted : CapabilityState.unavailable;
+
   Future<CapabilityState> status(AppCapability c) async {
+    if (_isDesktop) return _desktopState(c);
     try {
       final perms = await _effective(c);
       return _combine(await Future.wait(perms.map((p) => p.status)));
@@ -70,6 +77,7 @@ class PermissionsService {
   }
 
   Future<CapabilityState> request(AppCapability c) async {
+    if (_isDesktop) return _desktopState(c);
     try {
       final perms = await _effective(c);
       final res = await perms.request();

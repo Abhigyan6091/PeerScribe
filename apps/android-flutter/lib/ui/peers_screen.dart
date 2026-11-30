@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -158,9 +159,13 @@ class _PeersScreenState extends State<PeersScreen> {
                   ips.isEmpty ? 'No Wi-Fi/hotspot address — Bluetooth will be used' : 'Wi-Fi ${ips.first}:${_lan.port}',
                   ips.isEmpty ? TacticalTheme.textMuted : TacticalTheme.triageGreen,
                 ),
-                _statusLine(Icons.bluetooth, 'Bluetooth: ${_bleLabel(scan, _btPerm)}',
-                    scan == BleStartStatus.started ? TacticalTheme.triageGreen : TacticalTheme.triageRed),
-                if (scan != BleStartStatus.started)
+                _statusLine(
+                    Icons.bluetooth,
+                    Platform.isAndroid ? 'Bluetooth: ${_bleLabel(scan, _btPerm)}' : 'Bluetooth: phone only — this laptop syncs over Wi-Fi',
+                    scan == BleStartStatus.started
+                        ? TacticalTheme.triageGreen
+                        : (Platform.isAndroid ? TacticalTheme.triageRed : TacticalTheme.textMuted)),
+                if (Platform.isAndroid && scan != BleStartStatus.started)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: OutlinedButton.icon(

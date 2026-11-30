@@ -450,14 +450,18 @@ class _ObservationFormState extends State<ObservationForm> {
               for (final c in extraction.summary())
                 Chip(label: Text(c, style: const TextStyle(fontSize: 11)), visualDensity: VisualDensity.compact),
             ]),
-            CheckboxListTile(
-              key: const Key('voice_save_extracted'),
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              value: saveExtracted,
-              onChanged: (v) => setState(() => saveExtracted = v ?? false),
-              title: const Text('Also save these as vitals / injuries / allergies', style: TextStyle(fontSize: 12)),
-              subtitle: const Text('Check them against what you said before saving.', style: TextStyle(fontSize: 11)),
+            // Own Material so the tile's ink isn't hidden by the coloured panel behind it.
+            Material(
+              type: MaterialType.transparency,
+              child: CheckboxListTile(
+                key: const Key('voice_save_extracted'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: saveExtracted,
+                onChanged: (v) => setState(() => saveExtracted = v ?? false),
+                title: const Text('Also save these as vitals / injuries / allergies', style: TextStyle(fontSize: 12)),
+                subtitle: const Text('Check them against what you said before saving.', style: TextStyle(fontSize: 11)),
+              ),
             ),
           ]),
         ),

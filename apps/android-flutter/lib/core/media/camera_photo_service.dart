@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -84,8 +85,10 @@ class CameraPhotoService {
       return const CaptureOutcome(CaptureStatus.permissionDenied, message: 'Camera permission not granted');
     }
     try {
+      final desktop = Platform.isWindows || Platform.isLinux || Platform.isMacOS;
       final file = await _picker.pickImage(
-        source: ImageSource.camera,
+        // A laptop has no wound camera: choose a photo file instead.
+        source: desktop ? ImageSource.gallery : ImageSource.camera,
         maxWidth: 1280,
         maxHeight: 1280,
         imageQuality: 70,

@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import '../protocol/event_model.dart';
 
@@ -58,7 +60,9 @@ class DatabaseHelper {
     if (_customPath != null) {
       path = _customPath!;
     } else {
-      final dbFolder = await getDatabasesPath();
+      final dbFolder = (Platform.isWindows || Platform.isLinux || Platform.isMacOS)
+          ? (await getApplicationSupportDirectory()).path
+          : await getDatabasesPath();
       path = join(dbFolder, 'peerscribe_tactical.db');
     }
 

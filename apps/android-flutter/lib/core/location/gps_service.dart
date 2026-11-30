@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/services.dart';
 import '../platform/permissions_service.dart';
 
@@ -75,6 +76,7 @@ class GpsService {
     Duration timeout = const Duration(seconds: 20),
     Duration maxAge = const Duration(minutes: 2),
   }) async {
+    if (!Platform.isAndroid) return const LocationResult.failed(LocationFailure.unavailable);
     final perm = await PermissionsService().request(AppCapability.location);
     if (perm != CapabilityState.granted) return const LocationResult.failed(LocationFailure.permissionDenied);
     try {

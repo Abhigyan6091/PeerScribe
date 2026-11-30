@@ -58,9 +58,12 @@ class SpeechInputService {
           r.finalResult,
         ));
       },
-      listenFor: listenFor,
-      pauseFor: const Duration(seconds: 5),
-      listenOptions: SpeechListenOptions(partialResults: true, cancelOnError: true),
+      listenOptions: SpeechListenOptions(
+        partialResults: true,
+        cancelOnError: true,
+        listenFor: listenFor,
+        pauseFor: const Duration(seconds: 5),
+      ),
     );
   }
 

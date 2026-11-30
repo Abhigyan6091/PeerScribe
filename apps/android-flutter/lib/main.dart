@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'core/identity/node_identity.dart';
 import 'core/settings/app_settings.dart';
@@ -23,6 +26,11 @@ void main() {
 
 /// Startup order: database (and migrations) -> device identity -> settings -> networking.
 Future<void> bootstrap() async {
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    // Same app on the laptop: SQLite through FFI (Android/iOS use the sqflite plugin).
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
   await DatabaseHelper().getDatabase();
   await NodeIdentity().init();
   await AppSettings().load();

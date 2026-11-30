@@ -128,7 +128,8 @@ bool isLocalNetworkInterface(String name) {
       n.startsWith('wl') ||
       n.startsWith('br') ||
       n.startsWith('wi-fi') ||
-      n.startsWith('wifi');
+      n.startsWith('wifi') ||
+      n.startsWith('local area connection');
 }
 
 bool isPrivateIPv4(String ip) {
