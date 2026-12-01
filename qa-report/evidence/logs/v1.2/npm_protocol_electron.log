@@ -1,0 +1,79 @@
+
+> peerscribe@1.2.0 test:protocol
+> node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts
+
+▶ PeerScribe Shared Protocol Specification
+  ✔ successfully validates all golden sample events from fixture (4.3422ms)
+  ✔ rejects events missing mandatory fields or having invalid schema_version (0.8223ms)
+  ✔ validates a well-formed SyncBundle and rejects corrupted bundles (2.568ms)
+  ✔ deterministically projects patient state from the sample events stream (0.8575ms)
+  ✔ guarantees idempotency and out-of-order commutativity in projection (24.6744ms)
+  ✔ correctly manages concurrent clinical divergence between RED and GREEN without silent overwrite (2.0349ms)
+  ✔ enforces Role-Based Access Control and capability authorization (0.47ms)
+  ✔ validates and projects PHOTO_ATTACHED events with binary metadata and thumbnails (0.2946ms)
+✔ PeerScribe Shared Protocol Specification (39.2602ms)
+ℹ tests 8
+ℹ suites 1
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 512.5266
+
+> peerscribe@1.2.0 test:electron
+> node --test apps/desktop-electron/tests/desktop.test.cjs
+
+▶ PeerScribe Windows Electron Desktop Engine
+  ✔ validates preload script channel whitelists (4.7549ms)
+  ✔ verifies manifest package.json build configurations (1.7479ms)
+  ▶ P0-2: Personal Profile Vault AES-256-GCM & Key Security
+    ✔ generates, persists, and recovers 256-bit AES master key without hardcoding (18.9026ms)
+    ✔ fails closed in production when safeStorage is unavailable (3.0734ms)
+    ✔ performs roundtrip AES-256-GCM encryption and decryption (17.9476ms)
+    ✔ rejects tampered ciphertext and modified authentication tags (4.3437ms)
+    ✔ rejects decryption when wrong or rotated key is supplied (1.6695ms)
+    ✔ preserves personal profile vault across operational emergency wipes (4.8895ms)
+    ✔ gracefully recovers without crashing when vault file is corrupt (5.7406ms)
+  ✔ P0-2: Personal Profile Vault AES-256-GCM & Key Security (58.0262ms)
+  ▶ P0-1: Peer Pairing, Authentication, and Negative Security Tests
+    ✔ GET /api/v1/sync/info never exposes secrets, tokens, or pairing PIN (176.1301ms)
+    ✔ rejects pairing with invalid pairing PIN (401) (40.011ms)
+    ✔ successfully pairs with valid PIN and establishes encrypted session via X25519 DH (6.6961ms)
+    ✔ proves that a network eavesdropper with full transcript cannot compute session keys or PIN without DH private key (5.6113ms)
+    ✔ enforces lockout after 3 consecutive failed pairing attempts (429) (61.0391ms)
+    ✔ rejects unauthenticated bundle requests (401) (3.5998ms)
+    ✔ rejects unauthenticated ack requests (401) (10.8723ms)
+    ✔ rejects bundle requests missing any of the 5 mandatory security headers (28.2096ms)
+    ✔ rejects forged peer identity that does not match session binding (403) (26.5535ms)
+    ✔ rejects malformed JSON payloads (400) (3.5668ms)
+    ✔ rejects oversized request bodies exceeding 2MB (413) (18.3586ms)
+    ✔ detects and rejects replayed request nonces (409) (9.9874ms)
+    ✔ rejects forged ack IDs not transmitted to that peer in that session (6.3789ms)
+  ✔ P0-1: Peer Pairing, Authentication, and Negative Security Tests (463.5623ms)
+  ▶ P0-3: Strict Durable Event Acknowledgement Invariants
+    ✔ rejects malformed events and does NOT acknowledge them (23.9384ms)
+    ✔ rejects events with invalid timestamp format without acknowledgement (14.3136ms)
+    ✔ rejects events with invalid actor sequence or lamport timestamp (non-positive) (9.0055ms)
+    ✔ rejects events with unsupported schema versions without acknowledgement (5.3441ms)
+    ✔ database failure results in NO successful acknowledgement for affected events (6.7083ms)
+    ✔ acknowledges duplicate events after verifying durable copy without duplicate persistence (5.1668ms)
+    ✔ synchronizes and durably persists PHOTO_ATTACHED events with binary base64 JPEG attachments over authenticated AES-256-GCM session (11.2672ms)
+  ✔ P0-3: Strict Durable Event Acknowledgement Invariants (82.3323ms)
+  ▶ P1-C: Electron Crash-Consistent Persistence Engine
+    ✔ recovers unacknowledged event from immutable log when crash occurs before outbox write (11.9051ms)
+    ✔ repairs missing outbox state when a duplicate is received after incomplete forwarding (7.6102ms)
+    ✔ does not re-enqueue acknowledged events upon restart recovery (17.9394ms)
+  ✔ P1-C: Electron Crash-Consistent Persistence Engine (37.8417ms)
+  ▶ P1-5: DTN Store-and-Forward Multi-Hop Propagation
+    ✔ propagates event from Peer A -> Peer B -> Peer C with intermediate disconnection (38.7302ms)
+  ✔ P1-5: DTN Store-and-Forward Multi-Hop Propagation (39.0323ms)
+✔ PeerScribe Windows Electron Desktop Engine (689.3033ms)
+ℹ tests 33
+ℹ suites 6
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1258.4287

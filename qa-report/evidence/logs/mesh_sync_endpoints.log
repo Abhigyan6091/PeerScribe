@@ -1,0 +1,37 @@
+[32m[2026-11-27T14:12:01.694Z] [req_efa2c180] [HTTP 200][0m GET /api/v1/mesh/info (6ms)
+▶ Mesh REST Endpoints: discovery, pairing, and delta synchronization
+  ✔ 1. GET /api/v1/mesh/info returns local pairing PIN, listening port and node metadata (62.7384ms)
+[32m[2026-11-27T14:12:01.717Z] [req_b699a299] [HTTP 200][0m POST /api/v1/mesh/pin (0ms)
+  ✔ 2. POST /api/v1/mesh/pin customizes the local pairing PIN (8.7115ms)
+[33m[2026-11-27T14:12:01.722Z] [req_6744a1ac] [HTTP 400][0m POST /api/v1/mesh/probe (0ms) | Error: Field "peerAddress" is required (e.g. 10.50.10.15:4322)
+[32m[2026-11-27T14:12:01.738Z] [req_58321f7b] [HTTP 200][0m POST /api/v1/mesh/probe (12ms)
+  ✔ 3. POST /api/v1/mesh/probe returns 400 for empty address and queries peer info (21.0443ms)
+[33m[2026-11-27T14:12:01.755Z] [req_92d2c061] [HTTP 401][0m POST /api/v1/mesh/pair (12ms) | Error: Pairing failed: Handshake confirm failed with HTTP 401: {"error":"Invalid pairing authorization proof. Attempts remaining before lockout: 2"}
+  ✔ 4. POST /api/v1/mesh/pair rejects invalid PIN with 401 (16.0928ms)
+[32m[2026-11-27T14:12:01.790Z] [req_09c31c7a] [HTTP 200][0m POST /api/v1/mesh/pair (31ms)
+[32m[2026-11-27T14:12:01.792Z] [req_f7b1f3e1] [HTTP 200][0m GET /api/v1/mesh/peers (0ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mRED-WOLF-01[0m (ID: PATIENT_1795788721794_7jd0)
+[36m[CRDT DELTA][0m Casualty: [1mRED-WOLF-01[0m | Delta: delta_65adcafaff1e
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xD953E3E9 | Geohash: u15ek200 | Total: 294B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: ad8924824f3da9ce...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mYELLOW-FOX-02[0m (ID: PATIENT_1795788722185_gr8q)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-FOX-02[0m | Delta: delta_4619287dbc34
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xF638415B | Geohash: u15ek200 | Total: 299B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 8eb9c1ea2f6c1876...)
+  ✔ 5. POST /api/v1/mesh/pair establishes authenticated session with valid PIN (35.8753ms)
+[32m[2026-11-27T14:12:02.808Z] [req_f592af53] [HTTP 200][0m POST /api/v1/mesh/sync (251ms)
+  ✔ 6. POST /api/v1/mesh/sync bidirectionally exchanges outbox casualties between nodes (1016.9842ms)
+✔ Mesh REST Endpoints: discovery, pairing, and delta synchronization (1230.1656ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1862.8585
+EXIT=0

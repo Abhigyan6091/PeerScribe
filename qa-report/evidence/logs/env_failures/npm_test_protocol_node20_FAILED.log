@@ -1,0 +1,6 @@
+
+> peerscribe@1.1.3 test:protocol
+> node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts
+
+node: bad option: --experimental-strip-types
+EXIT=9

@@ -1,0 +1,445 @@
+
+> peerscribe@1.2.0 test
+> node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts packages/core-engine/tests/core_engine.test.ts packages/platform-adapters/tests/ble_mesh.test.ts packages/backend-service/tests/daemon.test.ts packages/backend-service/tests/manual_issues_regression.test.ts packages/backend-service/tests/mesh_sync_endpoints.test.ts tests/benchmarks/experiments.test.ts tests/field_drill/multi_device_field_drill.test.ts apps/desktop-electron/tests/desktop.test.cjs
+
+▶ PeerScribe Windows Electron Desktop Engine
+  ✔ validates preload script channel whitelists (7.1503ms)
+  ✔ verifies manifest package.json build configurations (2.2822ms)
+  ▶ P0-2: Personal Profile Vault AES-256-GCM & Key Security
+    ✔ generates, persists, and recovers 256-bit AES master key without hardcoding (22.4698ms)
+    ✔ fails closed in production when safeStorage is unavailable (2.5663ms)
+    ✔ performs roundtrip AES-256-GCM encryption and decryption (9.4726ms)
+    ✔ rejects tampered ciphertext and modified authentication tags (4.2026ms)
+    ✔ rejects decryption when wrong or rotated key is supplied (2.0324ms)
+    ✔ preserves personal profile vault across operational emergency wipes (5.6507ms)
+    ✔ gracefully recovers without crashing when vault file is corrupt (57.631ms)
+  ✔ P0-2: Personal Profile Vault AES-256-GCM & Key Security (105.4531ms)
+  ▶ P0-1: Peer Pairing, Authentication, and Negative Security Tests
+    ✔ GET /api/v1/sync/info never exposes secrets, tokens, or pairing PIN (74.2944ms)
+    ✔ rejects pairing with invalid pairing PIN (401) (18.9138ms)
+    ✔ successfully pairs with valid PIN and establishes encrypted session via X25519 DH (6.69ms)
+    ✔ proves that a network eavesdropper with full transcript cannot compute session keys or PIN without DH private key (4.8398ms)
+    ✔ enforces lockout after 3 consecutive failed pairing attempts (429) (22.6306ms)
+    ✔ rejects unauthenticated bundle requests (401) (1.8477ms)
+    ✔ rejects unauthenticated ack requests (401) (8.7931ms)
+    ✔ rejects bundle requests missing any of the 5 mandatory security headers (7.1469ms)
+    ✔ rejects forged peer identity that does not match session binding (403) (11.5714ms)
+    ✔ rejects malformed JSON payloads (400) (3.6768ms)
+    ✔ rejects oversized request bodies exceeding 2MB (413) (15.4996ms)
+    ✔ detects and rejects replayed request nonces (409) (7.5124ms)
+    ✔ rejects forged ack IDs not transmitted to that peer in that session (4.9944ms)
+  ✔ P0-1: Peer Pairing, Authentication, and Negative Security Tests (334.2905ms)
+  ▶ P0-3: Strict Durable Event Acknowledgement Invariants
+    ✔ rejects malformed events and does NOT acknowledge them (24.0605ms)
+    ✔ rejects events with invalid timestamp format without acknowledgement (6.8205ms)
+    ✔ rejects events with invalid actor sequence or lamport timestamp (non-positive) (5.4828ms)
+    ✔ rejects events with unsupported schema versions without acknowledgement (5.2109ms)
+    ✔ database failure results in NO successful acknowledgement for affected events (63.6486ms)
+    ✔ acknowledges duplicate events after verifying durable copy without duplicate persistence (67.8076ms)
+    ✔ synchronizes and durably persists PHOTO_ATTACHED events with binary base64 JPEG attachments over authenticated AES-256-GCM session (24.7147ms)
+  ✔ P0-3: Strict Durable Event Acknowledgement Invariants (202.4972ms)
+  ▶ P1-C: Electron Crash-Consistent Persistence Engine
+    ✔ recovers unacknowledged event from immutable log when crash occurs before outbox write (11.0907ms)
+    ✔ repairs missing outbox state when a duplicate is received after incomplete forwarding (54.5715ms)
+    ✔ does not re-enqueue acknowledged events upon restart recovery (8.892ms)
+  ✔ P1-C: Electron Crash-Consistent Persistence Engine (74.9288ms)
+  ▶ P1-5: DTN Store-and-Forward Multi-Hop Propagation
+    ✔ propagates event from Peer A -> Peer B -> Peer C with intermediate disconnection (46.1638ms)
+  ✔ P1-5: DTN Store-and-Forward Multi-Hop Propagation (47.4253ms)
+✔ PeerScribe Windows Electron Desktop Engine (776.1256ms)
+[35m[MODE CHANGE][0m Node transitioned from FIELD -> [1mEMERGENCY[0m
+[32m[PATIENT INTAKE][0m Created casualty: [1mRED-BADGER-09[0m (ID: PATIENT_1795814342937_njit)
+[36m[CRDT DELTA][0m Casualty: [1mRED-BADGER-09[0m | Delta: delta_347a2e7ba55f
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xA04A6E80 | Geohash: u15ek200 | Total: 303B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: d0ce1d7641ec7b80...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mYELLOW-EAGLE-02[0m (ID: PATIENT_1795814344803_pevw)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-EAGLE-02[0m | Delta: delta_075228cc8aee
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xD3E04C82 | Geohash: u15ek200 | Total: 277B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 97e15f07b9fe8839...)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-EAGLE-02[0m | Delta: delta_3be814700112
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xE0470AC0 | Geohash: u15ek200 | Total: 275B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 870516df5e144955...)
+[32m[DIVERGENCE RESOLVED][0m Patient: YELLOW-EAGLE-02 | Confirmed by: node_4a8d59d7
+[32m[PATIENT INTAKE][0m Created casualty: [1mORANGE-RAVEN-68[0m (ID: PATIENT_1795814348117_86kh)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-RAVEN-68[0m | Delta: delta_ce8ce2aa9894
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x893F670F | Geohash: u15ek200 | Total: 262B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: b560555b45062f9e...)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-RAVEN-68[0m | Delta: delta_cbcc9f1ad4d5
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xDB06DEA7 | Geohash: u15ek200 | Total: 317B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: d0f019d5f8451a7d...)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-RAVEN-68[0m | Delta: delta_b582588458ef
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xC05989C4 | Geohash: u15ek200 | Total: 335B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 87b9ea582f04a7d8...)
+[36m[EDGE AI SPEECH][0m Parsed: "Adult male victim, respiration rate 36, absent radial pulse, altered mental status" -> START Triage: [1mRED[0m (Respiratory compromise: rate is 36/min (normal: 10-30).)
+[32m[PATIENT INTAKE][0m Created casualty: [1mBLUE-COBRA-39[0m (ID: PATIENT_1795814351937_47dq)
+[36m[CRDT DELTA][0m Casualty: [1mBLUE-COBRA-39[0m | Delta: delta_ddf7b779558e
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x9BAFAB12 | Geohash: u15ek200 | Total: 291B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: f332ea1c6ac71d5c...)
+[36m[CRDT DELTA][0m Casualty: [1mBLUE-COBRA-39[0m | Delta: delta_74f65b9034d7
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xB2ECC617 | Geohash: u15ek200 | Total: 299B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 112b5b8047b95cea...)
+[36m[CRDT DELTA][0m Casualty: [1mBLUE-COBRA-39[0m | Delta: delta_f9b4adb57af1
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x1346992D | Geohash: u15ek200 | Total: 332B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: ef6e50334ded4e9f...)
+[36m[CRDT DELTA][0m Casualty: [1mBLUE-COBRA-39[0m | Delta: delta_1de3e24cb8d2
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xF072CC07 | Geohash: u15ek200 | Total: 342B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 63ca281458236e2d...)
+[36m[EDGE AI SPEECH][0m Parsed: "I have a broken leg and I'm trapped under rubble in basement B, cannot figure out where I am" -> START Triage: [1mRED[0m (Neurological deficit: altered mental status or inability to follow commands.)
+[32m[PATIENT INTAKE][0m Created casualty: [1mORANGE-HAWK-28[0m (ID: PATIENT_1795814358051_ulzx)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-HAWK-28[0m | Delta: delta_7b10c229992b
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x808E8B1A | Geohash: u15ek200 | Total: 302B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 778c63304ba5df3f...)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-HAWK-28[0m | Delta: delta_d6e01eb10a0b
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xE705B6B1 | Geohash: u15ek200 | Total: 315B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: e8854e2ac792501b...)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-HAWK-28[0m | Delta: delta_187d7b1a947b
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x8658EF1D | Geohash: u15ek200 | Total: 406B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: cf690476c08e66e5...)
+[36m[EDGE AI SPEECH][0m Parsed: "I am currently very busy I can't work I am injured in my hand and legs" -> START Triage: [1mYELLOW[0m (Non-ambulatory with localized trauma (injured in my hand and legs). Respiratory & perfusion vitals are stable. Delayed evacuation / stretcher care indicated.)
+✔ Backend Service Daemon: Lifecycle, SQLite Persistence & DTN Outbox (2120.1916ms)
+✔ Backend Service Daemon: Semantic Divergence & Clinician Sign-Off (3361.8487ms)
+✔ Backend Service Daemon: Speech Transcript to START Triage Pipeline (3835.5022ms)
+✔ Backend Service Daemon: Voice Distress Relay with Broken Leg, Entrapment & Situational Notes (6126.2394ms)
+✔ Backend Service Daemon: Natural Trauma Speech Extraction ("injured in hand and legs, cannot work") (2282.0392ms)
+[32m[2026-11-27T21:19:20.514Z] [req_4c0a993c] [HTTP 200][0m GET /api/v1/status (0ms)
+[35m[MODE CHANGE][0m Node transitioned from FIELD -> [1mEMERGENCY[0m
+[32m[2026-11-27T21:19:20.522Z] [req_a3ded867] [HTTP 200][0m POST /api/v1/mode (1ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mGREEN-TURTLE-11[0m (ID: PATIENT_1795814360539_ez3c)
+[32m[2026-11-27T21:19:20.544Z] [req_b4e04ed5] [HTTP 201][0m POST /api/v1/patients (18ms)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-TURTLE-11[0m | Delta: delta_e0ae760cd9c2
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xE766A19B | Geohash: u15ek200 | Total: 276B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 3b181e4add6477eb...)
+[32m[2026-11-27T21:19:21.643Z] [req_80dbb7e2] [HTTP 200][0m POST /api/v1/patients/PATIENT_1795814360539_ez3c/triage (1094ms)
+[41m[37m[EMERGENCY WIPE][0m All memory keys zeroized, state scrubbed: VolatileKeyBuffers (3-pass cryptographic scrub), SqliteRelationalStorage, DtnOutboxQueue, SessionEphemeralKeysAndLogs, IdentityKeyPairRegeneration[0m
+[32m[2026-11-27T21:19:21.660Z] [req_b2f749db] [HTTP 200][0m POST /api/v1/security/wipe (11ms)
+[32m[2026-11-27T21:19:21.672Z] [req_25b94221] [HTTP 200][0m GET /api/v1/patients (0ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mRED-WIPETEST-01[0m (ID: PATIENT_1795814361686_uvk8)
+[36m[CRDT DELTA][0m Casualty: [1mRED-WIPETEST-01[0m | Delta: delta_bc44256fbfac
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x8F885080 | Geohash: u15ek200 | Total: 273B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: ede35807bb7329b6...)
+[36m[CRDT DELTA][0m Casualty: [1mRED-WIPETEST-01[0m | Delta: delta_01052001b39d
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xFF2016B1 | Geohash: u15ek200 | Total: 246B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 780eae3ac690387b...)
+[41m[37m[EMERGENCY WIPE][0m All memory keys zeroized, state scrubbed: VolatileKeyBuffers (3-pass cryptographic scrub), SqliteRelationalStorage, DtnOutboxQueue, SessionEphemeralKeysAndLogs, IdentityKeyPairRegeneration[0m
+[35m[MODE CHANGE][0m Node transitioned from FIELD -> [1mDORMANT[0m
+[35m[MODE CHANGE][0m Node transitioned from DORMANT -> [1mEMERGENCY[0m
+[35m[MODE CHANGE][0m Node transitioned from EMERGENCY -> [1mFIELD[0m
+[32m[PATIENT INTAKE][0m Created casualty: [1mORANGE-FALCON-08[0m (ID: PATIENT_1795814363218_yxjl)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-FALCON-08[0m | Delta: delta_cec8c1976466
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x1980300B | Geohash: u15ek200 | Total: 298B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 62f5412be1f2fd6d...)
+[36m[CRDT DELTA][0m Casualty: [1mORANGE-FALCON-08[0m | Delta: delta_3d976f292511
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x315531C6 | Geohash: u15ek200 | Total: 308B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 9c86bdefda7f0cbe...)
+✔ Backend Service Daemon: HTTP Server API Endpoints (1354.3305ms)
+✔ Backend Service Daemon: Emergency Wipe Complete Database & State Zeroization (1528.7148ms)
+✔ Backend Service Daemon: Tri-Modal Power Transitions & Gateway Adaptation (1.9634ms)
+✔ Backend Service Daemon: Emergency Snapshot Attachment & Drug Allergy Divergence (1812.1401ms)
+[32m[2026-11-27T21:19:25.082Z] [req_0a414ca4] [HTTP 201][0m POST /api/v1/operations (0ms)
+[35m[OPERATION SWITCH][0m Switched from OP-TACTICAL-ALPHA -> [1mOP_FLOOD_RELIEF_2026[0m
+[32m[2026-11-27T21:19:25.087Z] [req_3dc36111] [HTTP 200][0m POST /api/v1/operations/OP_FLOOD_RELIEF_2026/switch (1ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mAMBER-FALCON-29[0m (ID: PATIENT_1795814365088_vwtj)
+[35m[ROLE CHANGE][0m Node role changed from COORDINATOR -> [1mPARTICIPANT[0m
+[32m[2026-11-27T21:19:25.091Z] [req_4913f1f0] [HTTP 200][0m POST /api/v1/role (1ms)
+[33m[2026-11-27T21:19:25.094Z] [req_6718758f] [HTTP 403][0m POST /api/v1/patients/PATIENT_1795814365088_vwtj/triage (1ms) | Error: Unauthorized: Role PARTICIPANT lacks OVERRIDE_TRIAGE capability
+[35m[ROLE CHANGE][0m Node role changed from PARTICIPANT -> [1mMEDICAL_RESPONDER[0m
+[32m[2026-11-27T21:19:25.098Z] [req_8f1befa3] [HTTP 200][0m POST /api/v1/role (1ms)
+[36m[CRDT DELTA][0m Casualty: [1mAMBER-FALCON-29[0m | Delta: delta_fc0da832b812
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xE40C0EB9 | Geohash: u15ek999 | Total: 281B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 3975daaa464a09a7...)
+[32m[2026-11-27T21:19:25.947Z] [req_0c4e1722] [HTTP 200][0m POST /api/v1/patients/PATIENT_1795814365088_vwtj/triage (847ms)
+[35m[ROLE CHANGE][0m Node role changed from MEDICAL_RESPONDER -> [1mCOORDINATOR[0m
+[32m[2026-11-27T21:19:25.996Z] [req_0741e8c5] [HTTP 200][0m POST /api/v1/role (12ms)
+[32m[2026-11-27T21:19:26.000Z] [req_ea12aeae] [HTTP 200][0m POST /api/v1/operations/OP_FLOOD_RELIEF_2026/finalize (2ms)
+[32m[2026-11-27T21:19:26.018Z] [req_917aaef8] [HTTP 200][0m POST /api/v1/operations/OP_FLOOD_RELIEF_2026/archive (1ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mGREEN-PANTHER-26[0m (ID: PATIENT_1795814366031_o48y)
+✔ Backend Service Daemon: RBAC Capability Enforcement & Operation Lifecycle Management (995.9969ms)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-PANTHER-26[0m | Delta: delta_fbdf885e00bf
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xC48AAF40 | Geohash: u15ek200 | Total: 248B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: d59c096981bba12f...)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-PANTHER-26[0m | Delta: delta_0af572f2b1c1
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xA1EC93CF | Geohash: u15ek200 | Total: 301B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 56435fc46902880d...)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-PANTHER-26[0m | Delta: delta_e23ace64241a
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x4E51DA8E | Geohash: u15ek200 | Total: 338B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: ce821bc556effd85...)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-PANTHER-26[0m | Delta: delta_bccc6aeb6e01
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x6D27A825 | Geohash: u15ek200 | Total: 334B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 3fe7aa8c99c6847d...)
+[36m[EDGE AI SPEECH][0m Parsed: "Adult victim, rapid respirations 32 per minute, weak radial pulse, open femur fracture, altered mental status" -> START Triage: [1mRED[0m (Respiratory compromise: rate is 32/min (normal: 10-30).)
+[32m[2026-11-27T21:19:29.797Z] [req_da80203a] [HTTP 200][0m POST /api/v1/ai/transcribe-audio (3704ms)
+✔ Backend Service Daemon: Offline Whisper Audio Intake via HTTP API (3786.8116ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mYELLOW-BEAR-15[0m (ID: PATIENT_1795814342370_l3b0)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-BEAR-15[0m | Delta: delta_54d5004e5395
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xABCE871 | Geohash: u15ek200 | Total: 286B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 22705b3162477048...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mBLACK-HAWK-20[0m (ID: PATIENT_1795814343654_e1b7)
+[36m[CRDT DELTA][0m Casualty: [1mBLACK-HAWK-20[0m | Delta: delta_8f5c6f2dd1e9
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x6031AA9B | Geohash: u15ek200 | Total: 283B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: eeff37a01f2f8729...)
+[36m[CRDT DELTA][0m Casualty: [1mBLACK-HAWK-20[0m | Delta: delta_8f5c6f2dd1e9
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x808DD976 | Geohash: u15ek200 | Total: 283B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 7cc1609392b5efe6...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mBLUE-FALCON-85[0m (ID: PATIENT_1795814347227_aa8o)
+[36m[CRDT DELTA][0m Casualty: [1mBLUE-FALCON-85[0m | Delta: delta_817669d9717e
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x74FF6260 | Geohash: u15ek200 | Total: 293B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: f888127426257254...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mBLACK-VIPER-17[0m (ID: PATIENT_1795814348273_jqpr)
+[36m[CRDT DELTA][0m Casualty: [1mBLACK-VIPER-17[0m | Delta: delta_3f3516a46704
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xF67E5ED4 | Geohash: u15ek200 | Total: 303B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 22c131cc7862c0c9...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mBLACK-CONDOR-89[0m (ID: PATIENT_1795814349451_dw07)
+[36m[CRDT DELTA][0m Casualty: [1mBLACK-CONDOR-89[0m | Delta: delta_b67a6cbbd6b8
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x432A275 | Geohash: u15ek200 | Total: 302B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 7d2c85bf0acef0cd...)
+[36m[CRDT DELTA][0m Casualty: [1mBLACK-CONDOR-89[0m | Delta: delta_f21435b254fe
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x3F16158A | Geohash: u15ek200 | Total: 300B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: efcaeb041ecf86a7...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mAMBER-PANTHER-79[0m (ID: PATIENT_1795814351860_mwjf)
+[36m[CRDT DELTA][0m Casualty: [1mAMBER-PANTHER-79[0m | Delta: delta_1e5e380e46d6
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x2388A8F3 | Geohash: u15ek200 | Total: 305B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: d781edd9a9c9302b...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mYELLOW-RAVEN-89[0m (ID: PATIENT_1795814354386_l3cq)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-RAVEN-89[0m | Delta: delta_96b007a89757
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x7E9ED14A | Geohash: u15ek200 | Total: 274B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: d8b0c70c3bdf01aa...)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-RAVEN-89[0m | Delta: delta_c0e155a527d0
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x31F220E0 | Geohash: u15ek200 | Total: 307B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 4e487af28632fb63...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mAMBER-OTTER-07[0m (ID: PATIENT_1795814356969_ycuj)
+[36m[CRDT DELTA][0m Casualty: [1mAMBER-OTTER-07[0m | Delta: delta_bc0a19df22cc
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xA4513B63 | Geohash: u15ek200 | Total: 274B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: d1c8e1c6a1716ea8...)
+[35m[ROLE CHANGE][0m Node role changed from MEDICAL_RESPONDER -> [1mPARTICIPANT[0m
+[32m[PATIENT INTAKE][0m Created casualty: [1mGREEN-SHARK-20[0m (ID: PATIENT_1795814357992_20k2)
+[32m[PATIENT INTAKE][0m Created casualty: [1mYELLOW-BADGER-37[0m (ID: PATIENT_1795814357995_bk80)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-BADGER-37[0m | Delta: delta_63b743b808b5
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x119DDF58 | Geohash: u15ek200 | Total: 261B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 2439370609a3c181...)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-BADGER-37[0m | Delta: delta_e8936fb36b6e
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x6D76190C | Geohash: u15ek200 | Total: 287B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 7a3d6d3339def755...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mGREEN-BISON-14[0m (ID: PATIENT_1795814359702_s7jg)
+▶ PeerScribe Comprehensive Manual Issues Regression Suite
+  ✔ Issue 1: Mental status ALTERED is persisted accurately without reverting to NORMAL (1362.3158ms)
+  ✔ Issue 1: Repeated vitals saves within 5s deduplicate and do not create duplicate history entries (3567.5119ms)
+  ✔ Issue 2: Arterial Bleed with tourniquet applied preserves tourniquetApplied: true (1038.6998ms)
+  ✔ Issue 3: Medication administration with allergy collision is BLOCKED without override (1190.6822ms)
+  ✔ Issue 3: Explicit override allows medication administration with FATAL_RISK divergence flag (2409.0221ms)
+  ✔ Issue 4: Emergency Medical ID dynamically links to target patient ID (2243.477ms)
+  ✔ Issue 5: Triaging an active patient does NOT spawn additional ghost casualties (2865.2084ms)
+  ✔ Issue 6: DTN Outbox packets contain valid wire format, CRC32, and decodable payload (991.9493ms)
+  ✔ Issue 7: Sequential Monte Carlo particle filter outputs real particles and contracts search area (23.7877ms)
+  ✔ Issue 8: Live Nostr Relay Pool tracks NIP-20 OK acknowledgements (2.9396ms)
+  ✔ Issue 9: Mock BLE Mesh Hub simulates multi-hop store-and-forward packet propagation (3.0718ms)
+  ✔ Issue 10: RBAC capability matrix is strictly enforced across all 5 roles (2.8616ms)
+  ✔ Issue 11: SQLite WAL maintains event ordering, persistence, and divergence flags across reload (1579.3362ms)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-BISON-14[0m | Delta: delta_5817a8b7d0c1
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x36ED0552 | Geohash: u15ek200 | Total: 272B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 94ea3269a8cb76a3...)
+[32m[2026-11-27T21:19:20.526Z] [req_9a917c86] [HTTP 200][0m PATCH /api/v1/patients/PATIENT_1795814359702_s7jg (760ms)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-BISON-14[0m | Delta: delta_dbc21a55db9c
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x8466AAF0 | Geohash: u15ek200 | Total: 253B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 0bd4920b59253d9f...)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-BISON-14[0m | Delta: delta_205929cb5b4e
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x62328057 | Geohash: u15ek200 | Total: 279B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 06b85775c803ab65...)
+[32m[2026-11-27T21:19:22.171Z] [req_9cc5215f] [HTTP 200][0m PUT /api/v1/patients/PATIENT_1795814359702_s7jg (1591ms)
+[36m[CRDT DELTA][0m Casualty: [1mGREEN-BISON-14[0m | Delta: delta_59657c9570a7
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xAE549F3A | Geohash: u15ek200 | Total: 316B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: eae81a70cdb7fff8...)
+[32m[2026-11-27T21:19:22.851Z] [req_7f47f9ac] [HTTP 200][0m DELETE /api/v1/patients/PATIENT_1795814359702_s7jg (661ms)
+[32m[2026-11-27T21:19:22.868Z] [req_0210f9be] [HTTP 200][0m GET /api/v1/patients/PATIENT_1795814359702_s7jg (0ms)
+  ✔ Backend Reliability: PUT, PATCH, DELETE routes update and discharge patients cleanly (3299.0451ms)
+[33m[2026-11-27T21:19:22.896Z] [req_ef539115] [HTTP 400][0m POST /api/v1/patients (0ms) | Error: Malformed JSON payload
+[33m[2026-11-27T21:19:22.950Z] [req_fbd675d4] [HTTP 413][0m POST /api/v1/patients (24ms) | Error: Payload exceeds 2MB limit
+  ✔ Backend Reliability: 413 Payload limit and 400 Malformed JSON protection (89.3955ms)
+✔ PeerScribe Comprehensive Manual Issues Regression Suite (20675.129ms)
+[32m[2026-11-27T21:19:06.848Z] [req_89b9371d] [HTTP 200][0m GET /api/v1/mesh/info (112ms)
+▶ Mesh REST Endpoints: discovery, pairing, and delta synchronization
+  ✔ 1. GET /api/v1/mesh/info returns local pairing PIN, listening port and node metadata (489.422ms)
+[32m[2026-11-27T21:19:06.977Z] [req_24c7bc22] [HTTP 200][0m POST /api/v1/mesh/pin (2ms)
+  ✔ 2. POST /api/v1/mesh/pin customizes the local pairing PIN (26.713ms)
+[33m[2026-11-27T21:19:07.317Z] [req_85257bb3] [HTTP 400][0m POST /api/v1/mesh/probe (0ms) | Error: Field "peerAddress" is required (e.g. 10.50.10.15:4322)
+[32m[2026-11-27T21:19:07.367Z] [req_8ec05e6f] [HTTP 200][0m POST /api/v1/mesh/probe (41ms)
+  ✔ 3. POST /api/v1/mesh/probe returns 400 for empty address and queries peer info (388.5861ms)
+[33m[2026-11-27T21:19:07.387Z] [req_45d1e433] [HTTP 401][0m POST /api/v1/mesh/pair (13ms) | Error: Pairing failed: Handshake confirm failed with HTTP 401: {"error":"Invalid pairing authorization proof. Attempts remaining before lockout: 2"}
+  ✔ 4. POST /api/v1/mesh/pair rejects invalid PIN with 401 (19.5945ms)
+[32m[2026-11-27T21:19:07.466Z] [req_03eb9095] [HTTP 200][0m POST /api/v1/mesh/pair (75ms)
+[32m[2026-11-27T21:19:07.492Z] [req_8cc99762] [HTTP 200][0m GET /api/v1/mesh/peers (0ms)
+[32m[PATIENT INTAKE][0m Created casualty: [1mRED-WOLF-01[0m (ID: PATIENT_1795814347498_mb25)
+[36m[CRDT DELTA][0m Casualty: [1mRED-WOLF-01[0m | Delta: delta_be8967cc1f7b
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0x35390E3F | Geohash: u15ek200 | Total: 296B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCRITICAL_SOS[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: dc30918277c65d1f...)
+[32m[PATIENT INTAKE][0m Created casualty: [1mYELLOW-FOX-02[0m (ID: PATIENT_1795814348775_iktb)
+[36m[CRDT DELTA][0m Casualty: [1mYELLOW-FOX-02[0m | Delta: delta_d32b2e5d096d
+  [33m↳ [SQLite WAL][0m Committed patient_documents & clinical_audit_trail to disk
+  [35m↳ [BitChat Wire][0m 32-byte header | CRC32: 0xAB0180BF | Geohash: u15ek200 | Total: 302B
+  [34m↳ [DTN Outbox][0m Enqueued priority: [1mCLINICAL_DELTA[0m (Hop 0/15)
+  [32m↳ [Nostr Gateway][0m Packaged Kind 20042 event (ID: 371bfee5084e3db6...)
+  ✔ 5. POST /api/v1/mesh/pair establishes authenticated session with valid PIN (107.3399ms)
+[32m[2026-11-27T21:19:09.929Z] [req_f28f411e] [HTTP 200][0m POST /api/v1/mesh/sync (51ms)
+  ✔ 6. POST /api/v1/mesh/sync bidirectionally exchanges outbox casualties between nodes (2432.7172ms)
+✔ Mesh REST Endpoints: discovery, pairing, and delta synchronization (3737.2513ms)
+✔ Identity & Cryptography: Ed25519 signing and verification (19.3126ms)
+✔ Identity: Ephemeral Operational ID & Identicon generation (4.4564ms)
+✔ Personal Vault: AES-256-GCM encryption and Emergency Snapshot (27.0692ms)
+✔ CRDT: Vector Clocks and causal relationship (0.5951ms)
+✔ CRDT: Disconnected replicas concurrent updates and deterministic merge (1.1147ms)
+✔ BitChat Wire Protocol: Binary packet encoding, LZ4 compression and CRC32 verification (4.8756ms)
+✔ BitChat Wire Protocol: MTU chunking and stream reassembly (0.7055ms)
+✔ Clinical Engine: Deterministic START triage rule decision tree (0.368ms)
+✔ Clinical Safety: Level 2 Semantic Safety Analyzer detects divergence & drug-allergy collision (1.1809ms)
+✔ Security: Emergency Wipe zeroization service (0.5204ms)
+✔ BitChat Network: 128-byte Anti-Entropy Bloom Filter deduplication (0.5238ms)
+✔ BitChat Network: DTN Store-and-Forward Outbox with priority sorting (0.9387ms)
+✔ BitChat Network: Noise XX Mutual Authentication Handshake & PFS Transport (5.8779ms)
+✔ BitChat Nostr: Kind 20042 Mesh Sync Bundle packaging and gateway auto-promotion (3473.1513ms)
+✔ Edge AI: Natural speech extraction to structured observation and START triage evaluation (22.3771ms)
+✔ Probabilistic Location: Particle filter mobility propagation and sighting contraction (5.1393ms)
+✔ BitChat Nostr: Standards-compliant BIP-340 Schnorr signatures & inbound event validation (4365.7057ms)
+✔ P0: Offline Whisper ASR speech-to-text acoustic processing (16.8022ms)
+✔ P2: Local SLM Structured Clinical Extractor & Dual-Engine Fallback (2.4434ms)
+✔ P1: Live Nostr Relay Pool: WebSocket client, subscription framing, and encrypted delta exchange (1207.4653ms)
+✔ BLE Mesh Hub: 2-Hop Bucket Brigade Store-and-Forward simulation (2.7337ms)
+✔ GNSS & Geohash: Distance calculation and spatial geohash encoding (0.3965ms)
+▶ PeerScribe Shared Protocol Specification
+  ✔ successfully validates all golden sample events from fixture (6.7935ms)
+  ✔ rejects events missing mandatory fields or having invalid schema_version (0.7713ms)
+  ✔ validates a well-formed SyncBundle and rejects corrupted bundles (2.3981ms)
+  ✔ deterministically projects patient state from the sample events stream (0.8836ms)
+  ✔ guarantees idempotency and out-of-order commutativity in projection (18.6037ms)
+  ✔ correctly manages concurrent clinical divergence between RED and GREEN without silent overwrite (1.7489ms)
+  ✔ enforces Role-Based Access Control and capability authorization (0.53ms)
+  ✔ validates and projects PHOTO_ATTACHED events with binary metadata and thumbnails (0.3172ms)
+✔ PeerScribe Shared Protocol Specification (34.1441ms)
+✔ Experiment 1: CRDT Convergence Under Pathological Partitions (14.0146ms)
+✔ Experiment 2: Multi-Hop DTN Store-and-Forward (1.336ms)
+✔ Experiment 3: Nostr Global Gateway Bridging (1533.4488ms)
+✔ Experiment 4: Edge AI Speech Extraction & Schema Accuracy (28.6181ms)
+✔ Experiment 5: High-Stress Ergonomics & Semantic Divergence Detection (0.9043ms)
+✔ Experiment 6: Probabilistic Search Area Contraction vs Ground Truth (22.0948ms)
+✔ Experiment 7: Battery Duty-Cycling Profile Analytics (0.385ms)
+
+================================================================
+🚨 COMMENCING PHYSICAL MULTI-DEVICE FIELD DRILL SIMULATION
+================================================================
+[PHASE 1] Testing Physical BLE Mesh Bucket-Brigade Wire Driver...
+  ✔ BLE MTU Framing verified: 4 chunks reassembled with valid CRC32
+[PHASE 2] Testing Camera / Photo Capture & Binary Image Sync...
+  ✔ Camera Photo Attachment created: 4118 bytes JPEG durably committed
+[PHASE 3] Testing Zero-PIN Diffie-Hellman Handshake & Wi-Fi Sync...
+  ✔ Zero-PIN X25519 PFS Handshake & AES-256-GCM transfer verified: Commander ingested photo
+[PHASE 4] Testing GNSS Duty-Cycling State Machine...
+  ✔ Tri-Modal GNSS Duty-Cycling verified (120s FIELD -> 5s EMERGENCY -> Radio Silent DORMANT)
+[PHASE 5] Testing Mobile 500-Particle Monte Carlo Mobility Simulation...
+  ✔ Particle Filter simulation verified: 500 particles contracted by 84.8% upon sighting
+[PHASE 6] Testing On-Device Quantized Whisper ASR & Clinical NLP Parser...
+  ✔ On-Device Whisper & NLP extraction verified: "Adult male casualty, respiration rate 34..." -> START Triage: RED
+[FINAL PHASE] Verifying Full Monotonic CRDT Multi-Node Convergence...
+
+================================================================
+✅ FIELD DRILL COMPLETED SUCCESSFULLY in 66ms
+   Nodes Replicated: 3 (Mobile Alpha, Mobile Bravo, Commander Desktop)
+   5/5 Gaps Verified Green: BLE, Photo Sync, Zero-PIN, GPS, Particle Filter
+================================================================
+
+▶ Physical Multi-Device Field Drill: 3-Node Topology End-to-End Drill
+  ✔ Phase 1: BLE Mesh Wire Framing, MTU Chunking & Stream Reassembly (6.8236ms)
+  ✔ Phase 2: Camera Capture, High-Contrast JPEG Encoding & Attachment Sync (14.2894ms)
+  ✔ Phase 3: Zero-PIN LAN Sync Handshake & AES-256-GCM Clinical Payload Transfer (17.2524ms)
+  ✔ Phase 4: Hardware GNSS Geolocation Binding & Automated Duty-Cycling Transitions (0.4728ms)
+  ✔ Phase 5: Live Monte Carlo Particle Filter Swarm & Bayesian Contraction (11.1048ms)
+  ✔ Phase 6: On-Device Quantized Whisper ASR & Clinical Triage Evaluation (10.7538ms)
+  ✔ Final Phase: Complete Monotonic CRDT Convergence Across All Field Drill Nodes (1.1285ms)
+✔ Physical Multi-Device Field Drill: 3-Node Topology End-to-End Drill (67.2583ms)
+ℹ tests 111
+ℹ suites 8
+ℹ pass 111
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 28239.9274
