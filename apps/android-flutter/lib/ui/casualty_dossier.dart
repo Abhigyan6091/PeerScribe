@@ -93,6 +93,31 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
     if (r != null) await _record('TRIAGE_STATUS_CHANGED', r, success: 'Triage ${r['triage_category']} recorded');
   }
 
+  /// Rename the casualty's title after creation (synced like any other change).
+  Future<void> _rename() async {
+    if (!_guard('PATIENT_UPDATED')) return;
+    final current = _patient?.title ?? '';
+    final v = await showDialog<String>(
+      context: context,
+      builder: (_) => TextPromptDialog(
+        title: 'Rename casualty',
+        message: 'Tag ${_patient?.ephemeralId ?? ''} stays the same.',
+        hint: 'e.g. Bus crash – driver',
+        initialValue: current,
+        confirmLabel: 'SAVE',
+        fieldKey: const Key('rename_field'),
+        confirmKey: const Key('rename_save'),
+        validator: (v) => v.isEmpty
+            ? 'Enter a title'
+            : v.length > 60
+                ? 'Keep it under 60 characters'
+                : null,
+      ),
+    );
+    if (v == null || v == current) return;
+    await _record('PATIENT_UPDATED', {'title': v}, success: 'Renamed to "$v"');
+  }
+
   Future<void> _vitals() async {
     if (!_guard('VITALS_RECORDED')) return;
     final r = await showVitalsForm(context);
@@ -272,7 +297,7 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(p.ephemeralId),
+        title: Text(p.displayTitle, key: const Key('appbar_title'), overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
             tooltip: 'Search area',
@@ -400,7 +425,21 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
         Padding(
           padding: const EdgeInsets.all(14),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(p.ephemeralId, style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold, letterSpacing: 1)),
+            InkWell(
+              key: const Key('rename_title'),
+              onTap: _rename,
+              borderRadius: BorderRadius.circular(6),
+              child: Row(children: [
+                Expanded(
+                  child: Text(p.displayTitle,
+                      key: const Key('casualty_title'),
+                      style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold, letterSpacing: 1)),
+                ),
+                const Icon(Icons.edit, size: 20, color: TacticalTheme.primary),
+              ]),
+            ),
+            if (p.title != null)
+              Text(p.ephemeralId, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 13, letterSpacing: 1)),
             if (who.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),

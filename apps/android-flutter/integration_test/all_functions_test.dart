@@ -102,6 +102,14 @@ void main() {
     await pumpFor(t, 800);
     await seek(t, find.textContaining(who));
 
+    // Rename the casualty title after creation
+    await seek(t, find.byKey(const Key('rename_title')));
+    await tap(t, find.byKey(const Key('rename_title')));
+    await type(t, find.byKey(const Key('rename_field')), '$who title');
+    await tap(t, find.byKey(const Key('rename_save')));
+    await pumpFor(t, 800);
+    await seek(t, find.text('$who title'));
+
     // START triage: validation, then RR 36 -> RED · IMMEDIATE
     await tap(t, find.byKey(const Key('act_triage')));
     await tap(t, find.byKey(const Key('triage_submit')));

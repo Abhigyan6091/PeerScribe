@@ -14,6 +14,7 @@ class TextPromptDialog extends StatefulWidget {
   final String? Function(String value)? validator;
   final Key? fieldKey;
   final Key? confirmKey;
+  final String initialValue;
 
   const TextPromptDialog({
     super.key,
@@ -26,6 +27,7 @@ class TextPromptDialog extends StatefulWidget {
     this.validator,
     this.fieldKey,
     this.confirmKey,
+    this.initialValue = '',
   });
 
   @override
@@ -33,7 +35,8 @@ class TextPromptDialog extends StatefulWidget {
 }
 
 class _TextPromptDialogState extends State<TextPromptDialog> {
-  final TextEditingController _c = TextEditingController();
+  late final TextEditingController _c = TextEditingController(text: widget.initialValue)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.initialValue.length);
   String? _error;
 
   @override

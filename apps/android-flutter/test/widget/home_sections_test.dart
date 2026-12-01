@@ -25,6 +25,9 @@ Future<void> settleUntil(WidgetTester t, Finder finder) async {
   }
 }
 
+Finder titleIs(String v) =>
+    find.byWidgetPredicate((w) => w is Text && w.key == const Key('casualty_title') && w.data == v);
+
 Widget app(Widget home) => MaterialApp(theme: TacticalTheme.themeData, home: home);
 
 void main() {
@@ -159,5 +162,53 @@ void main() {
     expect(find.descendant(of: find.byKey(const Key('db_outbox')), matching: find.text('4')), findsOneWidget);
     expect(find.byKey(const Key('sync_all_now')), findsOneWidget);
     expect(find.textContaining('DORMANT'), findsOneWidget);
+  });
+
+  testWidgets('a casualty can be renamed after creation; title shows on its screen and in the list', (t) async {
+    await phone(t);
+    late String p;
+    late String tag;
+    await t.runAsync(() async {
+      p = await PatientRepository().createPatient();
+      tag = (await PatientRepository().load(p))!.ephemeralId;
+    });
+    await t.pumpWidget(app(CasualtyDossierScreen(patientId: p)));
+    await settleUntil(t, find.byKey(const Key('rename_title')));
+
+    // Empty title is rejected.
+    await t.tap(find.byKey(const Key('rename_title')));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('rename_field')), '');
+    await t.tap(find.byKey(const Key('rename_save')));
+    await t.pump();
+    expect(find.text('Enter a title'), findsOneWidget);
+
+    await t.enterText(find.byKey(const Key('rename_field')), 'Bus crash – driver');
+    await t.tap(find.byKey(const Key('rename_save')));
+    await t.pump();
+    await settleUntil(t, titleIs('Bus crash – driver'));
+    expect((t.widget(find.byKey(const Key('casualty_title'))) as Text).data, 'Bus crash – driver');
+    expect((t.widget(find.byKey(const Key('appbar_title'))) as Text).data, 'Bus crash – driver');
+    expect(find.text(tag), findsOneWidget, reason: 'tag is kept under the title');
+
+    // Rename again: latest title wins; stored as a signed, synced record.
+    await t.tap(find.byKey(const Key('rename_title')));
+    await t.pumpAndSettle();
+    expect(find.text('Bus crash – driver'), findsWidgets, reason: 'dialog starts with the current title');
+    await t.enterText(find.byKey(const Key('rename_field')), 'Driver, bus crash');
+    await t.tap(find.byKey(const Key('rename_save')));
+    await t.pump();
+    await settleUntil(t, titleIs('Driver, bus crash'));
+    late List<dynamic> renames;
+    await t.runAsync(() async {
+      renames = (await DatabaseHelper().getEventsForPatient(p)).where((e) => e.eventType == 'PATIENT_UPDATED').toList();
+    });
+    expect(renames, hasLength(2));
+    expect(renames.every((e) => e.signature != null), isTrue);
+
+    // Home list shows the new title.
+    await t.pumpWidget(app(const HomeScreen()));
+    await settleUntil(t, find.text('Driver, bus crash'));
+    expect(find.text('Driver, bus crash'), findsOneWidget);
   });
 }

@@ -399,7 +399,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: Icon(TacticalTheme.triageIcon(cat), color: TacticalTheme.onTriage(cat)),
         ),
         title: Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          Text(p.ephemeralId, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          Text(p.displayTitle, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          if (p.title != null) Text(p.ephemeralId, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
           if (name != null) Text(name, style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
           if (p.photos.isNotEmpty) const Icon(Icons.photo_camera, size: 14, color: TacticalTheme.primary),
         ]),

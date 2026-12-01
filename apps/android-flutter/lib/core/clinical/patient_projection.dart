@@ -93,6 +93,14 @@ class ProjectedPatient {
 
   bool get hasConflict => activeTriage == 'CONFLICT';
 
+  /// User-editable title (rename); falls back to the casualty tag.
+  String? get title {
+    final t = details['title']?.toString().trim();
+    return (t == null || t.isEmpty) ? null : t;
+  }
+
+  String get displayTitle => title ?? ephemeralId;
+
   /// Text used by the local patient search (PS-022).
   String get searchText => [
         ephemeralId,
