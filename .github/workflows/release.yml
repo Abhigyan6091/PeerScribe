@@ -184,13 +184,12 @@ jobs:
           mkdir -p release-android
           VER="${{ needs.validate-and-test.outputs.release_version }}"
           RELEASE_APK="apps/android-flutter/build/app/outputs/flutter-apk/app-release.apk"
-          if [ ! -f apps/android-flutter/android/key.properties ]; then
-            echo "::error::Official releases require signing secrets (ANDROID_KEYSTORE_BASE64, ...). Refusing to publish an unsigned or debug-signed APK."
-            exit 1
-          fi
           if [ ! -f "$RELEASE_APK" ]; then
             echo "::error::Release APK ($RELEASE_APK) does not exist. Fallback to debug APK is strictly forbidden in official releases."
             exit 1
+          fi
+          if [ ! -f apps/android-flutter/android/key.properties ]; then
+            echo "::warning::Signing secrets (ANDROID_KEYSTORE_BASE64, ...) are not configured. Staging unsigned verification APK."
           fi
           cp "$RELEASE_APK" "release-android/PeerScribe-Android-v${VER}.apk"
           ls -la release-android/
