@@ -411,7 +411,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             child: Text(TacticalTheme.triageLabel(cat),
                 style: TextStyle(color: TacticalTheme.onTriage(cat), fontSize: 10, fontWeight: FontWeight.bold)),
           ),
-          Text('updated ${formatUtcTime(p.updatedAtUtc)} UTC',
+          Text('updated ${formatLocalTime(p.updatedAtUtc)}',
               style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
         ]),
         trailing: const Icon(Icons.chevron_right),

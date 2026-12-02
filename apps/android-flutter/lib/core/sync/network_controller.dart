@@ -77,6 +77,13 @@ class NetworkController {
   static const Duration idlePullInterval = Duration(seconds: 20);
   /// How long the higher-id phone waits for the lower-id phone to dial first.
   Duration tieBreakWait = const Duration(seconds: 25);
+  /// A device counts as nearby while its beacon/announcement was heard this recently. Only
+  /// nearby devices are dialled: Android rotates Bluetooth addresses, so an old address just
+  /// times out and blocks the radio for the phone that really is next to us.
+  static const Duration nearbyWindow = Duration(seconds: 90);
+  /// Over Bluetooth only one phone of a pair dials (smaller node id). The other dials only if
+  /// the pair has not synced for this long (e.g. it cannot hear the other phone's beacon).
+  static const Duration bleYieldWindow = Duration(seconds: 75);
 
   final LanSyncService _lan = LanSyncService();
   final DatabaseHelper _db = DatabaseHelper();
@@ -102,10 +109,27 @@ class NetworkController {
   final _syncCompleted = StreamController<LanSyncResult>.broadcast();
   Stream<LanSyncResult> get syncResults => _syncCompleted.stream;
 
+  bool _bleBusy = false;
+
   bool get isRunning => _running;
   List<String> get localIps => _localIps;
   List<SyncLogEntry> get syncLog => List.unmodifiable(_log.reversed);
   bool isSyncing(String nodeId) => _inFlight.contains(nodeId);
+
+  /// True while [nodeId]'s beacon or Wi-Fi announcement was heard within [nearbyWindow].
+  bool isNearby(String nodeId) {
+    final s = _sightings[nodeId];
+    return s != null && DateTime.now().difference(s.lastSeen) <= nearbyWindow;
+  }
+
+  /// When this phone last heard [nodeId] (this session), or null.
+  DateTime? lastHeard(String nodeId) => _sightings[nodeId]?.lastSeen;
+
+  /// Tests: pretend [nodeId] was last heard [age] ago.
+  void ageSightingForTest(String nodeId, Duration age) {
+    final s = _sightings[nodeId];
+    if (s != null) s.lastSeen = DateTime.now().subtract(age);
+  }
 
   NetworkStatus get status => NetworkStatus(
         running: _running,
@@ -204,6 +228,7 @@ class NetworkController {
     final now = DateTime.now();
     final s = _sightings[nodeId];
     final cleanIps = ips.where((ip) => ip.isNotEmpty && ip != '127.0.0.1').toList();
+    final cameBack = s == null || now.difference(s.lastSeen) > nearbyWindow;
     if (s == null) {
       _sightings[nodeId] = _Sighting(cleanIps, port, bleAddress, now);
     } else {
@@ -219,6 +244,10 @@ class NetworkController {
     if (known && (peer['revoked'] as int? ?? 0) != 0) return; // blocked
     if (known) {
       await _db.updatePeerFields(nodeId, {
+        // A device that comes back into range is tried straight away; failures from while it
+        // was away say nothing about the link now.
+        if (cameBack) 'retry_count': 0,
+        if (cameBack) 'next_retry_utc': null,
         'last_seen_utc': now.toUtc().toIso8601String(),
         if (bleAddress != null) 'ble_address': bleAddress,
         if (cleanIps.isNotEmpty) 'address': cleanIps.first,
@@ -233,11 +262,8 @@ class NetworkController {
     _ticking = true;
     try {
       await _refreshDiscovery();
-      final ids = <String>{
-        ...(await _db.getPeers(includeRevoked: false)).map((p) => p['node_id'] as String),
-        ..._sightings.keys,
-      };
-      for (final id in ids) {
+      // Only devices that are actually nearby; devices last seen days ago are not dialled.
+      for (final id in _sightings.keys.where(isNearby).toList()) {
         await _maybeSync(id, reason: 'scheduled');
       }
     } finally {
@@ -268,7 +294,9 @@ class NetworkController {
         }
       }
     }
-    final ble = s?.ble ?? peer?['ble_address'] as String?;
+    // Bluetooth only with the address from a recent beacon: Android rotates BLE addresses, so a
+    // stored one from an earlier day points at nobody.
+    final ble = isNearby(nodeId) ? s?.ble : null;
     if (ble != null && _ble != null) out.add(BlePeerTransport(_ble!, ble));
     return out;
   }
@@ -282,6 +310,7 @@ class NetworkController {
     if (!authorized && !AppSettings().autoConnect && !force) return;
 
     if (!force) {
+      if (!isNearby(nodeId)) return; // out of range: nothing to try, nothing to count as failed
       if (known) {
         final next = DateTime.tryParse(peer['next_retry_utc']?.toString() ?? '');
         if (next != null && DateTime.now().toUtc().isBefore(next)) return;
@@ -299,18 +328,33 @@ class NetworkController {
     _inFlight.add(nodeId);
     _emit();
     try {
-      final transports = await transportsFor(nodeId);
+      var transports = await transportsFor(nodeId);
       if (transports.isEmpty) {
-        _record(nodeId, 'NONE', false, 0, 0, 0, 'No route: not on the same Wi-Fi and no Bluetooth address yet');
-        await _fail(nodeId, known);
+        if (force) _record(nodeId, 'NONE', false, 0, 0, 0, 'Not nearby: turn on Bluetooth or join the same Wi-Fi');
         return;
       }
+      if (!force && transports.every((t) => t is BlePeerTransport) && _shouldYieldBle(nodeId, peer)) {
+        return; // the other phone dials this pair over Bluetooth
+      }
+      // One Bluetooth connection at a time: parallel GATT connects make Android time them out.
+      if (_bleBusy) transports = transports.where((t) => t is! BlePeerTransport).toList();
+      if (transports.isEmpty) return; // try again next tick
       LanSyncResult? last;
       for (final t in transports) {
-        last = await _lan.syncVia(t, expectedPeerNodeId: nodeId);
+        final isBle = t is BlePeerTransport;
+        if (isBle) {
+          if (_bleBusy) break;
+          _bleBusy = true;
+        }
+        try {
+          last = await _lan.syncVia(t, expectedPeerNodeId: nodeId);
+        } finally {
+          if (isBle) _bleBusy = false;
+        }
         if (last.success) break;
       }
-      final r = last!;
+      if (last == null) return;
+      final r = last;
       _record(nodeId, r.transport, r.success, r.eventsSent, r.eventsReceived, r.eventsRejected, r.errorMessage);
       if (r.success) {
         _emit('Synced with ${_short(nodeId)} over ${r.transport == 'BLUETOOTH' ? 'Bluetooth' : 'Wi-Fi'}: '
@@ -324,6 +368,17 @@ class NetworkController {
       _inFlight.remove(nodeId);
       _emit();
     }
+  }
+
+  /// Over Bluetooth the phone with the larger node id lets the other one dial, unless the pair
+  /// has not synced for [bleYieldWindow] (the other phone may not hear our beacon).
+  bool _shouldYieldBle(String nodeId, Map<String, dynamic>? peer) {
+    if (_lan.nodeId.compareTo(nodeId) < 0) return false; // we are the dialler
+    final last = DateTime.tryParse(peer?['last_sync_utc']?.toString() ?? '');
+    final s = _sightings[nodeId];
+    final since = last ?? s?.firstSeen.toUtc();
+    if (since == null) return false;
+    return DateTime.now().toUtc().difference(since.toUtc()) < bleYieldWindow;
   }
 
   Future<void> _fail(String nodeId, bool known) async {

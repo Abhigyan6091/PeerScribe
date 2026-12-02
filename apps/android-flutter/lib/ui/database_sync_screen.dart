@@ -65,7 +65,10 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
   Future<void> _syncAll() async {
     setState(() => _syncingAll = true);
     final ids = <String>{
-      ..._peers.where((p) => (p['revoked'] as int? ?? 0) == 0).map((p) => p['node_id'] as String),
+      ..._peers
+          .where((p) => (p['revoked'] as int? ?? 0) == 0)
+          .map((p) => p['node_id'] as String)
+          .where(_net.isNearby), // devices that are away cannot answer; they sync when back
     };
     for (final id in ids) {
       await _net.syncNow(id);
@@ -131,23 +134,29 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
               padding: EdgeInsets.all(12),
               child: Text('No other phone has synced with this one yet.', style: TextStyle(color: TacticalTheme.textMuted)),
             ),
-          ..._peers.map((p) {
+          ...(List<Map<String, dynamic>>.of(_peers)
+                ..sort((a, b) => (_net.isNearby(b['node_id'] as String) ? 1 : 0)
+                    .compareTo(_net.isNearby(a['node_id'] as String) ? 1 : 0)))
+              .map((p) {
             final id = p['node_id'] as String;
             final blocked = (p['revoked'] as int? ?? 0) != 0;
-            final last = p['last_sync_utc'] as String?;
+            final last = DateTime.tryParse(p['last_sync_utc']?.toString() ?? '');
             final medium = p['medium']?.toString() ?? '';
+            final nearby = _net.isNearby(id);
+            final failures = p['retry_count'] as int? ?? 0;
+            final lastSync = last == null ? 'Never synced' : 'Last sync ${formatAge(DateTime.now().toUtc().difference(last.toUtc()))}';
             return ListTile(
+              key: Key('db_device_$id'),
               contentPadding: EdgeInsets.zero,
-              leading: Icon(medium == 'BLE' ? Icons.bluetooth : Icons.wifi,
-                  color: blocked ? TacticalTheme.triageRed : TacticalTheme.primary),
+              leading: Icon(nearby ? (medium == 'BLE' ? Icons.bluetooth : Icons.wifi) : Icons.phonelink_off,
+                  color: blocked ? TacticalTheme.triageRed : (nearby ? TacticalTheme.primary : TacticalTheme.textMuted)),
               title: Text(shortNodeId(id)),
               subtitle: Text(
                 blocked
                     ? 'Blocked'
-                    : last == null
-                        ? 'Never synced'
-                        : 'Last sync ${formatAge(DateTime.now().toUtc().difference(DateTime.parse(last).toUtc()))}'
-                            '${(p['retry_count'] as int? ?? 0) > 0 ? ' • ${p['retry_count']} failed attempts' : ''}',
+                    : nearby
+                        ? 'Nearby • $lastSync${failures > 0 ? ' • retrying' : ''}'
+                        : 'Not nearby • $lastSync',
                 style: const TextStyle(fontSize: 12),
               ),
               trailing: _net.isSyncing(id) ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : null,
@@ -170,8 +179,7 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
                   style: const TextStyle(fontSize: 12),
                 ),
                 subtitle: Text(
-                  '${e.time.hour.toString().padLeft(2, '0')}:${e.time.minute.toString().padLeft(2, '0')}:${e.time.second.toString().padLeft(2, '0')}'
-                  '${e.success ? '' : ' • ${e.message ?? ''}'}',
+                  '${formatClock(e.time)}${e.success ? '' : ' • ${e.message ?? ''}'}',
                   style: const TextStyle(fontSize: 11),
                 ),
               )),

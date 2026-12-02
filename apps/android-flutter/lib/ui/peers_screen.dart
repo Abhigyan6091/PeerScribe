@@ -123,8 +123,8 @@ class _PeersScreenState extends State<PeersScreen> {
     ids.remove(_lan.nodeId);
     final rows = ids.toList()
       ..sort((a, b) {
-        final na = _nearby.any((n) => n.nodeId == a) ? 0 : 1;
-        final nb = _nearby.any((n) => n.nodeId == b) ? 0 : 1;
+        final na = _nearby.any((n) => n.nodeId == a) || _net.isNearby(a) ? 0 : 1;
+        final nb = _nearby.any((n) => n.nodeId == b) || _net.isNearby(b) ? 0 : 1;
         return na != nb ? na.compareTo(nb) : a.compareTo(b);
       });
 
@@ -251,7 +251,8 @@ class _PeersScreenState extends State<PeersScreen> {
     final syncing = _net.isSyncing(nodeId);
     final auto = AppSettings().autoConnect;
     final viaWifi = near != null && near.ipAddress.isNotEmpty && _net.localIps.any((ip) => sameSubnet24(ip, near.ipAddress));
-    final viaBle = near?.bleAddress != null || (row?['ble_address'] != null);
+    final inRange = near != null || _net.isNearby(nodeId);
+    final viaBle = inRange && near?.bleAddress != null;
     final lastSync = row?['last_sync_utc'] as String?;
 
     String status;
@@ -262,11 +263,16 @@ class _PeersScreenState extends State<PeersScreen> {
     } else if (syncing) {
       status = 'Syncing…';
       color = TacticalTheme.primary;
+    } else if (!inRange) {
+      status = lastSync == null
+          ? 'Not nearby'
+          : 'Not nearby • synced ${formatAge(DateTime.now().toUtc().difference(DateTime.parse(lastSync).toUtc()))}';
+      color = TacticalTheme.textMuted;
     } else if (lastSync != null) {
       status = 'Synced ${formatAge(DateTime.now().toUtc().difference(DateTime.parse(lastSync).toUtc()))}';
       color = TacticalTheme.triageGreen;
     } else if (known || auto) {
-      status = near == null ? 'Not in range' : 'Connecting…';
+      status = 'Connecting…';
       color = TacticalTheme.triageYellow;
     } else {
       status = 'Not allowed (auto-connect off)';
@@ -283,7 +289,7 @@ class _PeersScreenState extends State<PeersScreen> {
         padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Icon(near == null ? Icons.phonelink_off : Icons.phone_android, color: color),
+            Icon(inRange ? Icons.phone_android : Icons.phonelink_off, color: color),
             const SizedBox(width: 8),
             Expanded(child: Text(shortNodeId(nodeId), style: const TextStyle(fontWeight: FontWeight.bold))),
             Text(status, style: TextStyle(color: color, fontSize: 12)),
@@ -292,7 +298,8 @@ class _PeersScreenState extends State<PeersScreen> {
             [
               if (near != null) 'In range${near.rssi != null ? ' (${near.rssi} dBm)' : ''}',
               if (routes.isNotEmpty) 'via ${routes.join(' / ')}',
-              if ((row?['retry_count'] as int? ?? 0) > 0) '${row!['retry_count']} failed attempts',
+              if (inRange && (row?['retry_count'] as int? ?? 0) > 0) 'retrying',
+              if (!inRange) 'will sync automatically when it is nearby again',
             ].join(' • '),
             style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11),
           ),
@@ -335,8 +342,7 @@ class _PeersScreenState extends State<PeersScreen> {
           style: const TextStyle(fontSize: 12),
         ),
         subtitle: Text(
-          '${e.time.hour.toString().padLeft(2, '0')}:${e.time.minute.toString().padLeft(2, '0')}:${e.time.second.toString().padLeft(2, '0')}'
-          '${e.success ? '' : ' • ${e.message ?? ''}'}',
+          '${formatClock(e.time)}${e.success ? '' : ' • ${e.message ?? ''}'}',
           style: const TextStyle(fontSize: 11),
         ),
       );

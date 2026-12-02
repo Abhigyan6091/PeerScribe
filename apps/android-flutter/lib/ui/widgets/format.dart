@@ -17,6 +17,38 @@ String formatUtcDateTime(String? iso) {
   return '${u.year}-${p(u.month)}-${p(u.day)} ${p(u.hour)}:${p(u.minute)} UTC';
 }
 
+// ---- Local time for the screen -------------------------------------------------------------
+// Records are stored and synced in UTC (one clock for every phone), but people read the time of
+// the phone they hold: these show it in the phone's own time zone (e.g. IST in Chhattisgarh),
+// 12-hour with AM/PM. Malformed values are still shown as unknown, never guessed (PS-019).
+
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+DateTime? _parseStrict(String? iso) =>
+    (iso == null || !isStrictUtcTimestamp(iso)) ? null : DateTime.tryParse(iso)?.toLocal();
+
+String _hm(DateTime l, {bool seconds = false}) {
+  final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
+  String p(int v) => v.toString().padLeft(2, '0');
+  return '$h:${p(l.minute)}${seconds ? ':${p(l.second)}' : ''} ${l.hour < 12 ? 'AM' : 'PM'}';
+}
+
+/// "10:14 PM" in the phone's time zone.
+String formatLocalTime(String? iso) {
+  final l = _parseStrict(iso);
+  return l == null ? '--:--' : _hm(l);
+}
+
+/// "02 Dec 2026, 10:14 PM" in the phone's time zone.
+String formatLocalDateTime(String? iso) {
+  final l = _parseStrict(iso);
+  if (l == null) return 'unknown time';
+  return '${l.day.toString().padLeft(2, '0')} ${_months[l.month - 1]} ${l.year}, ${_hm(l)}';
+}
+
+/// "10:14:05 PM" for an in-memory time (sync log).
+String formatClock(DateTime t) => _hm(t.toLocal(), seconds: true);
+
 String formatAge(Duration d) {
   if (d.isNegative) return 'just now';
   if (d.inSeconds < 60) return '${d.inSeconds} s ago';

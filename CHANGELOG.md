@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.3 — 2026-12-02 (after the second two-phone field test)
+
+### Fixed
+- **Auto sync kept failing** with `CONNECT_FAILED, connect timeout` and "device not reachable". The field log showed 140+ failed attempts to devices last synced 4 days ago.
+  - Only devices heard in the last 90 s are dialled, and only with the Bluetooth address from their latest beacon. Android rotates these addresses, so stored ones point at nobody. Each such attempt also used to block the radio for 15 s, delaying the phone that was really nearby.
+  - Over Bluetooth only one phone of a pair dials (the smaller node id). The other dials only if the pair has not synced for 75 s. Both phones dialling at once made Android time both connections out.
+  - One Bluetooth connection at a time.
+  - Android's first-attempt GATT failure (status 133) is retried automatically, up to 3 attempts within the 15 s limit.
+  - A Bluetooth request with no reply drops the half-open link so the next try starts clean.
+- **Failed-attempt counters** are cleared when a device comes back into range or syncs from its side. Devices that are away show "Not nearby" instead of a growing error count. **Sync all now** only tries nearby devices.
+
+### Changed (requested)
+- **All times are shown in the phone's local time** (for example IST in Chhattisgarh), 12-hour with AM/PM, instead of UTC.
+  - Records are still stored and synced in UTC, so every phone agrees on order.
+
 ## 1.2.1 — 2026-11-28 (after the first two-phone field test)
 
 ### Fixed

@@ -195,6 +195,8 @@ class BleLink {
       if (resp == null) throw BleLinkException('Malformed BLE response');
       return (resp.status, resp.body);
     } on TimeoutException {
+      // The link is half-open (no reply): drop it so the next attempt starts a fresh connection.
+      unawaited(disconnect(address));
       throw BleLinkException('Bluetooth request timed out');
     } catch (e) {
       if (e is BleLinkException) rethrow;

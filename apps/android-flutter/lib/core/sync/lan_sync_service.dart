@@ -1007,6 +1007,8 @@ class LanSyncService {
     await _db.updatePeerFields(peerId, {
       'last_sync_utc': DateTime.now().toUtc().toIso8601String(),
       'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
+      'retry_count': 0,
+      'next_retry_utc': null,
     });
     return (
       HttpStatus.ok,
@@ -1432,6 +1434,7 @@ class LanSyncService {
 
   static String _friendly(Object e) {
     final s = e.toString();
+    if (s.contains('Bluetooth request timed out')) return 'no reply over Bluetooth, will retry';
     if (s.contains('SocketException') || s.contains('Connection refused') || s.contains('timed out')) {
       return 'device not reachable';
     }
