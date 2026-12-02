@@ -56,8 +56,10 @@ void main() {
     });
   });
 
-  test('auto sync runs every 30 seconds and syncs each nearby phone on every pass', () {
-    expect(NetworkController.tickInterval, const Duration(seconds: 30));
+  // Changed from 30 s to 15 s at the product owner's request (v1.3.0), together with immediate
+  // sync on new records and on devices coming into range.
+  test('auto sync runs every 15 seconds and syncs each nearby phone on every pass', () {
+    expect(NetworkController.tickInterval, const Duration(seconds: 15));
     expect(NetworkController.idlePullInterval, lessThan(NetworkController.tickInterval));
   });
 }

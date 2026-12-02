@@ -83,6 +83,9 @@ void main() {
     DatabaseHelper().setDatabasePath('${tmp.path}${Platform.pathSeparator}it.db');
     await NodeIdentity().init(store: InMemoryIdentityKeyStore());
 
+    // Test casualties must never be uploaded to the public internet relays: internet sync off
+    // for this run (in memory only; the user's saved setting is untouched).
+    AppSettings().resetForTest(internetSync: false);
     final who = 'IT Person ${DateTime.now().millisecondsSinceEpoch}';
     await t.pumpWidget(const PeerScribeApp());
     await waitFor(t, find.byKey(const Key('new_casualty')));
@@ -216,6 +219,8 @@ void main() {
     await tap(t, find.byTooltip('Settings'));
     await pumpFor(t, 1500);
     expect(find.text('RESPONDER ROLE'), findsOneWidget);
+    await seek(t, find.byKey(const Key('internet_status')));
+    expect(find.text('Internet sync is off'), findsOneWidget);
     await back(t);
 
     // Duty mode: DORMANT then FIELD

@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
+import '../gateway/internet_gateway.dart';
 import '../identity/node_identity.dart';
 import '../settings/app_settings.dart';
 import '../storage/database_helper.dart';
@@ -69,14 +70,17 @@ class NetworkController {
   NetworkController._internal();
 
   static const MethodChannel _serviceChannel = MethodChannel('com.peerscribe.mesh/service');
-  /// Auto sync: every 30 s with all nearby PeerScribe phones.
-  static const Duration tickInterval = Duration(seconds: 30);
+  /// Auto sync: every 15 s with all nearby PeerScribe phones. On top of this, a new record
+  /// (created here or received) and a device coming into range trigger a sync at once.
+  static const Duration tickInterval = Duration(seconds: 15);
+  /// Delay that groups several new records (e.g. a casualty and its triage) into one sync.
+  static const Duration pushDebounce = Duration(milliseconds: 1500);
   static const Duration baseBackoff = Duration(seconds: 15);
   static const Duration maxBackoff = Duration(minutes: 2);
   /// Below the tick interval so each 30 s pass syncs every nearby phone.
-  static const Duration idlePullInterval = Duration(seconds: 20);
+  static const Duration idlePullInterval = Duration(seconds: 12);
   /// How long the higher-id phone waits for the lower-id phone to dial first.
-  Duration tieBreakWait = const Duration(seconds: 25);
+  Duration tieBreakWait = const Duration(seconds: 8);
   /// A device counts as nearby while its beacon/announcement was heard this recently. Only
   /// nearby devices are dialled: Android rotates Bluetooth addresses, so an old address just
   /// times out and blocks the radio for the phone that really is next to us.
@@ -110,6 +114,8 @@ class NetworkController {
   Stream<LanSyncResult> get syncResults => _syncCompleted.stream;
 
   bool _bleBusy = false;
+  Timer? _pushTimer;
+  DateTime _lastLocalChange = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
   bool get isRunning => _running;
   List<String> get localIps => _localIps;
@@ -151,6 +157,7 @@ class NetworkController {
     } else {
       await start();
     }
+    await InternetGateway().apply(); // internet gateway follows the duty mode and its setting
   }
 
   Future<void> start() async {
@@ -176,6 +183,13 @@ class NetworkController {
       if (s == 'ON' && _running) _refreshDiscovery(force: true);
       _emit('Bluetooth $s');
     }));
+    // A new record (created here, or received and to be passed on) is sent to nearby phones
+    // straight away instead of waiting for the next tick.
+    _subs.add(_db.inserted.listen((_) {
+      _lastLocalChange = DateTime.now().toUtc();
+      _pushTimer?.cancel();
+      _pushTimer = Timer(pushDebounce, pushNow);
+    }));
     _subs.add(_lan.incomingConnections.listen((e) {
       _emit('${e['transport'] == 'BLUETOOTH' ? 'Bluetooth' : 'Wi-Fi'} connection from ${_short(e['peerNodeId'])}');
     }));
@@ -191,6 +205,13 @@ class NetworkController {
   Future<void> stop() async {
     _timer?.cancel();
     _timer = null;
+    _pushTimer?.cancel();
+    _pushTimer = null;
+    for (final t in _pushRetry.values) {
+      t.cancel();
+    }
+    _pushRetry.clear();
+    _repush.clear();
     for (final s in _subs) {
       await s.cancel();
     }
@@ -203,6 +224,7 @@ class NetworkController {
     try {
       await _serviceChannel.invokeMethod('stopForeground');
     } catch (_) {}
+    await InternetGateway().stop();
     final wasRunning = _running;
     _running = false;
     if (wasRunning) _emit('All radios stopped (DORMANT)');
@@ -225,6 +247,15 @@ class NetworkController {
   /// A PeerScribe device was seen (Bluetooth beacon or Wi-Fi announcement). Public for tests.
   Future<void> onPeerSeen(String nodeId, List<String> ips, int port, String? bleAddress, String medium) async {
     if (!_running || nodeId == _lan.nodeId) return;
+    try {
+      await _onPeerSeen(nodeId, ips, port, bleAddress, medium);
+    } catch (_) {
+      // Discovery must never crash the app (e.g. a sighting arriving while the database is
+      // closed for an emergency wipe); the next sighting is handled normally.
+    }
+  }
+
+  Future<void> _onPeerSeen(String nodeId, List<String> ips, int port, String? bleAddress, String medium) async {
     final now = DateTime.now();
     final s = _sightings[nodeId];
     final cleanIps = ips.where((ip) => ip.isNotEmpty && ip != '127.0.0.1').toList();
@@ -254,7 +285,26 @@ class NetworkController {
         if (cleanIps.isNotEmpty) 'port': port,
       });
     }
-    await _maybeSync(nodeId, reason: 'seen via $medium');
+    if (!_running) return;
+    // A device that just came into range syncs at once (new device connected). Over Bluetooth
+    // only one phone of the pair dials, so the yield rule still applies.
+    await _maybeSync(nodeId, reason: cameBack ? 'came into range via $medium' : 'seen via $medium', arrived: cameBack);
+  }
+
+  /// Sends new records to every nearby phone now. Skips phones that already synced after the
+  /// newest local change (they have it). Public for tests.
+  Future<void> pushNow() async {
+    try {
+      for (final id in _sightings.keys.where(isNearby).toList()) {
+        if (!_running) return;
+        final peer = await _db.getPeer(id);
+        final last = DateTime.tryParse(peer?['last_sync_utc']?.toString() ?? '');
+        if (last != null && last.toUtc().isAfter(_lastLocalChange)) continue;
+        await _maybeSync(id, reason: 'new record', push: true);
+      }
+    } catch (_) {
+      // Stopped mid-way (DORMANT / wipe): the next tick or record tries again.
+    }
   }
 
   Future<void> tick() async {
@@ -264,8 +314,11 @@ class NetworkController {
       await _refreshDiscovery();
       // Only devices that are actually nearby; devices last seen days ago are not dialled.
       for (final id in _sightings.keys.where(isNearby).toList()) {
+        if (!_running) break;
         await _maybeSync(id, reason: 'scheduled');
       }
+    } catch (_) {
+      // Stopped mid-way (DORMANT / wipe); the next tick starts clean.
     } finally {
       _ticking = false;
     }
@@ -301,8 +354,14 @@ class NetworkController {
     return out;
   }
 
-  Future<void> _maybeSync(String nodeId, {required String reason, bool force = false}) async {
-    if (_inFlight.contains(nodeId)) return;
+  /// [force]: manual "Sync now". [push]: new data or a device just arrived — skips the idle and
+  /// back-off waits and the Bluetooth yield, but still honours blocking and auto-connect.
+  Future<void> _maybeSync(String nodeId,
+      {required String reason, bool force = false, bool push = false, bool arrived = false}) async {
+    if (_inFlight.contains(nodeId)) {
+      if (push) _repush.add(nodeId); // run again right after the current sync with this phone
+      return;
+    }
     final peer = await _db.getPeer(nodeId);
     final known = peer != null && peer['node_id'] == nodeId;
     if (known && (peer['revoked'] as int? ?? 0) != 0) return;
@@ -311,13 +370,13 @@ class NetworkController {
 
     if (!force) {
       if (!isNearby(nodeId)) return; // out of range: nothing to try, nothing to count as failed
-      if (known) {
+      if (known && !push && !arrived) {
         final next = DateTime.tryParse(peer['next_retry_utc']?.toString() ?? '');
         if (next != null && DateTime.now().toUtc().isBefore(next)) return;
         final last = DateTime.tryParse(peer['last_sync_utc']?.toString() ?? '');
         final outbox = await _db.getOutboxCount();
         if (outbox == 0 && last != null && DateTime.now().toUtc().difference(last) < idlePullInterval) return;
-      } else {
+      } else if (!known) {
         // First contact: only one side dials, to avoid two simultaneous handshakes.
         final s = _sightings[nodeId];
         final iGoFirst = _lan.nodeId.compareTo(nodeId) < 0;
@@ -333,12 +392,15 @@ class NetworkController {
         if (force) _record(nodeId, 'NONE', false, 0, 0, 0, 'Not nearby: turn on Bluetooth or join the same Wi-Fi');
         return;
       }
-      if (!force && transports.every((t) => t is BlePeerTransport) && _shouldYieldBle(nodeId, peer)) {
+      if (!force && !push && transports.every((t) => t is BlePeerTransport) && _shouldYieldBle(nodeId, peer)) {
         return; // the other phone dials this pair over Bluetooth
       }
       // One Bluetooth connection at a time: parallel GATT connects make Android time them out.
       if (_bleBusy) transports = transports.where((t) => t is! BlePeerTransport).toList();
-      if (transports.isEmpty) return; // try again next tick
+      if (transports.isEmpty) {
+        if (push) _retryPushSoon(nodeId); // Bluetooth busy with another phone: try again shortly
+        return;
+      }
       LanSyncResult? last;
       for (final t in transports) {
         final isBle = t is BlePeerTransport;
@@ -367,7 +429,19 @@ class NetworkController {
     } finally {
       _inFlight.remove(nodeId);
       _emit();
+      if (_repush.remove(nodeId)) scheduleMicrotask(() => _maybeSync(nodeId, reason: 'new record', push: true));
     }
+  }
+
+  final Set<String> _repush = {};
+  final Map<String, Timer> _pushRetry = {};
+
+  void _retryPushSoon(String nodeId) {
+    if (_pushRetry.containsKey(nodeId)) return;
+    _pushRetry[nodeId] = Timer(const Duration(seconds: 3), () {
+      _pushRetry.remove(nodeId);
+      if (_running) _maybeSync(nodeId, reason: 'new record', push: true);
+    });
   }
 
   /// Over Bluetooth the phone with the larger node id lets the other one dial, unless the pair

@@ -18,11 +18,17 @@ class AppSettings {
   static const _kRole = 'responder_role_v1';
   static const _kMode = 'duty_mode_v1';
   static const _kAuto = 'auto_connect_v1';
+  static const _kNet = 'internet_sync_v1';
 
   ResponderRole _role = ResponderRole.medicalResponder;
   DutyMode _mode = DutyMode.field;
   bool _autoConnect = true;
+  bool _internetSync = true;
   bool _loaded = false;
+
+  /// Internet gateway: when this device has internet, upload the team's records (encrypted) and
+  /// download everything the team uploaded. On by default.
+  bool get internetSync => _internetSync;
 
   /// Connect and sync automatically with nearby PeerScribe devices (no pairing codes).
   /// When off, only devices already known or explicitly allowed can connect.
@@ -40,6 +46,7 @@ class AppSettings {
       final m = p.getString(_kMode);
       _mode = DutyMode.values.firstWhere((d) => d.name == m, orElse: () => DutyMode.field);
       _autoConnect = p.getBool(_kAuto) ?? true;
+      _internetSync = p.getBool(_kNet) ?? true;
     } catch (_) {
       // Host tests without the plugin keep defaults.
     }
@@ -70,11 +77,24 @@ class AppSettings {
     } catch (_) {}
   }
 
+  Future<void> setInternetSync(bool v) async {
+    _internetSync = v;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool(_kNet, v);
+    } catch (_) {}
+  }
+
   /// Test hook: forget cached values.
-  void resetForTest({ResponderRole role = ResponderRole.medicalResponder, DutyMode mode = DutyMode.field, bool autoConnect = true}) {
+  void resetForTest(
+      {ResponderRole role = ResponderRole.medicalResponder,
+      DutyMode mode = DutyMode.field,
+      bool autoConnect = true,
+      bool internetSync = false}) {
     _role = role;
     _mode = mode;
     _autoConnect = autoConnect;
+    _internetSync = internetSync;
     _loaded = true;
   }
 }

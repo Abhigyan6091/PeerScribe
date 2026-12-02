@@ -37,3 +37,31 @@ Regression test: `test/regression/database_regression_test.dart` → *migrates a
 - **New `POST /api/v1/sync/reauth`:** signature-based session for already-authorized peers that have a pinned key. No pairing code is needed.
 - **`POST /api/v1/sync/bundle`:** the response adds `has_more` and `rejected_count`. Clients send and receive bounded pages of at most 200 events or ~1 MB of raw JSON.
 - **`GET /api/v1/sync/info`:** now returns only `status`, `nodeId`, `platform`, `protocolVersion`, `port` and `requiresPairing`.
+
+## 1.3.0: schema v4, "have" summaries, internet gateway
+
+### Database (v3 → v4, automatic on first start)
+
+- **New table `gateway_sent(event_id, sent_at_utc)`:** records already uploaded to the internet gateway, or downloaded from it, so nothing is uploaded twice.
+- **New table `kv(k, v)`:** gateway settings, namely the device's random Nostr key and the last relay timestamp seen.
+- **Existing data is unchanged.** After the upgrade every existing record counts as "not yet uploaded", and is uploaded once when the phone first has internet.
+
+### LAN sync (`POST /api/v1/sync/bundle`, backward compatible)
+
+- **New optional fields in the encrypted bundle, both directions:**
+  - `have`: per author, the highest record number held plus any missing ranges, e.g. `{"node_…": {"m": 12, "g": [[4,5]]}}`.
+  - `team_keys`: the team keys for the internet gateway.
+- **v1.3 exchange:**
+  - The client's first request carries only its `have`.
+  - The server answers with exactly what the client lacks, text first, plus its own `have`.
+  - Every later page carries exactly what the other side lacks.
+  - Records a peer is known to hold are removed from the outbox ("delivered").
+  - Records authored by the peer itself are never sent to it.
+- **Older peers** (phone 1.2.x, desktop) send no `have`. The exchange then falls back to the outbox-based behaviour.
+
+### Internet gateway (Nostr)
+
+- **Event format:** kind `30078` (NIP-78 app data) events, one `d` tag each, plus a `t` tag holding a keyed, non-reversible team tag.
+- **Content:** `{"v":1,"k":<key id>,"n":<nonce>,"c":<AES-256-GCM ciphertext of gzip(JSON {events, team_keys})>}`.
+- **Large payloads** are split into parts, adding `g` (group), `i` (index) and `of` (count). There are at most 64 parts of 32 000 characters. Anything larger stays phone-to-phone only.
+- **Default relays:** `wss://relay.damus.io`, `wss://nos.lol`, `wss://relay.primal.net`.

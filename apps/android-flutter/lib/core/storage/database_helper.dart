@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
@@ -10,7 +12,21 @@ import '../protocol/event_model.dart';
 ///   v2 (1.2.0):    peers gains identity_public_key / authorized_at_utc / revoked /
 ///                  last_sync_utc / retry_count / next_retry_utc; idx_events_actor added.
 ///   v3 (1.2.1):    peers gains ble_address (last Bluetooth address the peer was seen at).
-const int databaseSchemaVersion = 3;
+///   v4 (1.3.0):    gateway_sent (records already uploaded to / downloaded from the internet
+///                  gateway) and kv (small key/value settings of the gateway).
+const int databaseSchemaVersion = 4;
+
+/// Sync priority of a record type: lower goes first. Text before photos; SOS and triage first.
+int syncPriority(String eventType) => switch (eventType) {
+      'SOS_CREATED' => 0,
+      'PATIENT_CREATED' || 'TRIAGE_STATUS_CHANGED' || 'DIVERGENCE_RESOLVED' => 1,
+      'PHOTO_ATTACHED' => 3,
+      _ => 2,
+    };
+
+const String _prioritySql = "CASE event_type WHEN 'SOS_CREATED' THEN 0 "
+    "WHEN 'PATIENT_CREATED' THEN 1 WHEN 'TRIAGE_STATUS_CHANGED' THEN 1 WHEN 'DIVERGENCE_RESOLVED' THEN 1 "
+    "WHEN 'PHOTO_ATTACHED' THEN 3 ELSE 2 END";
 
 /// Database Helper providing durable SQLite persistence with append-only immutable events,
 /// outbox queuing, idempotent duplicate rejection, and strict isolation between
@@ -88,11 +104,18 @@ class DatabaseHelper {
     await _createV1(db);
     await _migrateV1toV2(db);
     await _migrateV2toV3(db);
+    await _migrateV3toV4(db);
   }
 
   static Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 2) await _migrateV1toV2(db);
     if (oldVersion < 3) await _migrateV2toV3(db);
+    if (oldVersion < 4) await _migrateV3toV4(db);
+  }
+
+  static Future<void> _migrateV3toV4(Database db) async {
+    await db.execute('CREATE TABLE IF NOT EXISTS gateway_sent (event_id TEXT PRIMARY KEY NOT NULL, sent_at_utc TEXT NOT NULL)');
+    await db.execute('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY NOT NULL, v TEXT)');
   }
 
   static Future<void> _migrateV2toV3(Database db) async {
@@ -255,6 +278,16 @@ class DatabaseHelper {
   /// the insert happen in one transaction (INSERT OR IGNORE), so concurrent writers cannot
   /// race into a constraint exception.
   Future<bool> insertEvent(PeerScribeEvent event, {bool enqueue = true}) async {
+    final ok = await _insertEvent(event, enqueue: enqueue);
+    if (ok) _inserted.add(event);
+    return ok;
+  }
+
+  /// Every newly stored record (created here or received). Drives "sync now" and the gateway.
+  final _inserted = StreamController<PeerScribeEvent>.broadcast(sync: false);
+  Stream<PeerScribeEvent> get inserted => _inserted.stream;
+
+  Future<bool> _insertEvent(PeerScribeEvent event, {bool enqueue = true}) async {
     final db = await getDatabase();
     final rawJson = event.toJson();
     final payloadJson = json.encode(event.payload);
@@ -411,6 +444,114 @@ class DatabaseHelper {
     return page;
   }
 
+  // ---------------------------------------------------------------- anti-entropy (v1.3.0)
+
+  /// Sequence numbers held per author phone (input for HaveSummary).
+  Future<Map<String, List<int>>> getHeldSequences() async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery('SELECT actor_id, actor_sequence FROM events');
+    final out = <String, List<int>>{};
+    for (final r in rows) {
+      (out[r['actor_id'] as String] ??= <int>[]).add(r['actor_sequence'] as int);
+    }
+    return out;
+  }
+
+  /// One page of records the peer lacks according to [peerHas], text before photos (SOS and
+  /// triage first). Returns the page and whether more such records remain.
+  Future<(List<PeerScribeEvent>, bool)> getEventsPeerLacks(
+    bool Function(String actor, int seq) peerHas, {
+    int limit = 200,
+    int maxBytes = 1500000,
+    Set<String> excludeEventIds = const {},
+  }) async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery('SELECT event_id, actor_id, actor_sequence, length(raw_json) AS n FROM events '
+        'ORDER BY $_prioritySql, lamport_timestamp ASC, actor_sequence ASC');
+    final ids = <String>[];
+    var bytes = 0;
+    var more = false;
+    for (final r in rows) {
+      final id = r['event_id'] as String;
+      if (excludeEventIds.contains(id) || peerHas(r['actor_id'] as String, r['actor_sequence'] as int)) continue;
+      final size = (r['n'] as int?) ?? 0;
+      if (ids.isNotEmpty && (ids.length >= limit || bytes + size > maxBytes)) {
+        more = true;
+        break;
+      }
+      ids.add(id);
+      bytes += size;
+    }
+    return (await getEventsByIds(ids), more);
+  }
+
+  /// Events by id, in the given order (missing ids are skipped).
+  Future<List<PeerScribeEvent>> getEventsByIds(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    final db = await getDatabase();
+    final byId = <String, PeerScribeEvent>{};
+    for (var i = 0; i < ids.length; i += 500) {
+      final chunk = ids.sublist(i, min(i + 500, ids.length));
+      final rows = await db.rawQuery(
+          'SELECT event_id, raw_json FROM events WHERE event_id IN (${List.filled(chunk.length, '?').join(',')})', chunk);
+      for (final e in _decodeRows(rows)) {
+        byId[e.eventId] = e;
+      }
+    }
+    return [for (final id in ids) if (byId[id] != null) byId[id]!];
+  }
+
+  /// Takes out of the outbox every record the peer is known to hold: it has been delivered.
+  Future<int> acknowledgeHeldByPeer(bool Function(String actor, int seq) peerHas) async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery(
+        'SELECT o.event_id, e.actor_id, e.actor_sequence FROM outbox o INNER JOIN events e ON o.event_id = e.event_id');
+    final held = [
+      for (final r in rows)
+        if (peerHas(r['actor_id'] as String, r['actor_sequence'] as int)) r['event_id'] as String,
+    ];
+    if (held.isNotEmpty) await acknowledgeOutboxEvents(held);
+    return held.length;
+  }
+
+  // ---------------------------------------------------------------- internet gateway (v1.3.0)
+
+  /// Records not yet uploaded to the internet gateway, text before photos.
+  Future<List<PeerScribeEvent>> getGatewayPending({int limit = 200}) async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery('SELECT e.event_id FROM events e LEFT JOIN gateway_sent g ON g.event_id = e.event_id '
+        'WHERE g.event_id IS NULL ORDER BY $_prioritySql, e.lamport_timestamp ASC LIMIT ?', [limit]);
+    return getEventsByIds([for (final r in rows) r['event_id'] as String]);
+  }
+
+  Future<int> getGatewayPendingCount() async {
+    final db = await getDatabase();
+    final rows = await db.rawQuery(
+        'SELECT COUNT(*) AS c FROM events e LEFT JOIN gateway_sent g ON g.event_id = e.event_id WHERE g.event_id IS NULL');
+    return rows.first['c'] as int;
+  }
+
+  Future<void> markGatewaySent(Iterable<String> eventIds) async {
+    final db = await getDatabase();
+    final now = DateTime.now().toUtc().toIso8601String();
+    final batch = db.batch();
+    for (final id in eventIds) {
+      batch.insert('gateway_sent', {'event_id': id, 'sent_at_utc': now}, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<String?> kvGet(String k) async {
+    final db = await getDatabase();
+    final rows = await db.query('kv', where: 'k = ?', whereArgs: [k]);
+    return rows.isEmpty ? null : rows.first['v'] as String?;
+  }
+
+  Future<void> kvSet(String k, String? v) async {
+    final db = await getDatabase();
+    await db.insert('kv', {'k': k, 'v': v}, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   /// IDs of events still waiting to be delivered to any peer.
   Future<Set<String>> getOutboxEventIds() async {
     final db = await getDatabase();
@@ -509,6 +650,7 @@ class DatabaseHelper {
     await db.transaction((txn) async {
       await txn.delete('outbox');
       await txn.delete('events');
+      await txn.delete('gateway_sent');
       await txn.delete('operations');
     });
   }
@@ -569,6 +711,7 @@ class DatabaseHelper {
     await db.transaction((txn) async {
       await txn.delete('outbox');
       await txn.delete('events');
+      await txn.delete('gateway_sent');
     });
   }
 
@@ -579,6 +722,7 @@ class DatabaseHelper {
     await db.transaction((txn) async {
       await txn.delete('outbox');
       await txn.delete('events');
+      await txn.delete('gateway_sent');
       await txn.delete('peers');
       if (includeVault) await txn.delete('personal_profile');
     });

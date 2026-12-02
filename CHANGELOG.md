@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.0 — 2026-12-03
+
+### Added (requested)
+- **Internet gateway.** Any phone with internet (mobile data or Wi-Fi) automatically uploads the team's records and downloads every record the team uploaded, then passes them on to nearby phones.
+  - A casualty created on a phone with no internet reaches the whole medical team once any phone that holds it gets online.
+  - It uses Nostr relays (`relay.damus.io`, `nos.lol`, `relay.primal.net`), so there is no server to run and no account.
+  - Records are compressed and encrypted with AES-256-GCM using a team key. Relays see only ciphertext, a random per-device key and a non-reversible team tag.
+  - Each record keeps its Ed25519 signature and is verified again on download.
+  - **Team key:** each phone creates one, and phones that meet share theirs automatically and agree on one (no codes). A member far away can join with **Settings → Internet sync → Copy team code / Join team**.
+  - **Text before photos.** Photos upload last, in parts. Photos above ~1.5 MB stay phone-to-phone only.
+  - It can be switched off in Settings, and is off in DORMANT mode.
+- **Immediate sync.** A new record (created here, or received and to be passed on) is sent to nearby phones within about 2 s. A phone that comes into range is synced at once.
+  - The periodic auto sync now runs every **15 s** (was 30 s).
+
+### Fixed
+- **Multi-hop delivery was unreliable.** A phone forgot a record as soon as any one neighbour acknowledged it. If the record was offered back to the phone it came from, it stopped there and never reached the next phones (E → D → C → B → A). It also reached only one neighbour, not all of them.
+  - Phones now swap a short summary of what they hold ("have", a few bytes per author phone), then send exactly what the other side lacks.
+  - Every record reaches every phone, is never sent back to a phone that has it, and is never sent twice to the same phone.
+  - Older phones (1.2.x) and the desktop keep working with the previous exchange.
+- **Errors after shutdown.** Device sightings and scheduled syncs no longer raise errors when networking stops or the database closes (DORMANT, emergency wipe).
+
+### Database
+- **Schema v4:** new tables `gateway_sent` and `kv`. See `docs/MIGRATIONS.md`.
+
 ## 1.2.3 — 2026-12-02 (after the second two-phone field test)
 
 ### Fixed

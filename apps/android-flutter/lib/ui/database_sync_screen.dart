@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/gateway/internet_gateway.dart';
 import '../core/settings/app_settings.dart';
 import '../core/storage/database_helper.dart';
 import '../core/sync/lan_sync_service.dart';
 import '../core/sync/network_controller.dart';
 import 'theme.dart';
 import 'widgets/format.dart';
+import 'widgets/internet_sync_section.dart';
 
 /// Database sync status: what is stored on this phone, what is still waiting to be sent,
 /// when each device last synced, and a button to sync with every nearby phone now.
@@ -33,6 +35,7 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
     super.initState();
     _subs.add(_net.syncResults.listen((_) => _load()));
     _subs.add(LanSyncService().peersChanged.listen((_) => _load()));
+    _subs.add(InternetGateway().statusStream.listen((_) => _load()));
     _tick = Timer.periodic(const Duration(seconds: 5), (_) => _load());
     _load();
   }
@@ -111,9 +114,20 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
                 Text(
                   dormant
                       ? 'DORMANT: syncing is off.'
-                      : 'Auto sync runs every ${NetworkController.tickInterval.inSeconds} s with all nearby PeerScribe phones.',
+                      : 'Auto sync runs every ${NetworkController.tickInterval.inSeconds} s with all nearby PeerScribe phones, '
+                          'and at once when a record is added or a phone comes into range.',
                   style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12),
                 ),
+                const SizedBox(height: 6),
+                Row(children: [
+                  Icon(InternetGateway().status.online ? Icons.cloud_done : Icons.cloud_off,
+                      size: 16, color: InternetGateway().status.online ? TacticalTheme.triageGreen : TacticalTheme.textMuted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('Internet: ${gatewaySummary(InternetGateway().status)}',
+                        key: const Key('db_internet'), style: const TextStyle(fontSize: 12)),
+                  ),
+                ]),
                 const SizedBox(height: 10),
                 ElevatedButton.icon(
                   key: const Key('sync_all_now'),

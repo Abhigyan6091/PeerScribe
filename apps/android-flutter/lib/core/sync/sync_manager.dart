@@ -85,6 +85,12 @@ class SyncManager {
       excludeEventIds: excludeEventIds,
       excludeActorId: excludeActorId,
     );
+    return bundleOf(localNodeId: localNodeId, events: page);
+  }
+
+  /// Wraps a page of events as a sync bundle.
+  Future<PeerScribeSyncBundle> bundleOf({required String localNodeId, required List<PeerScribeEvent> events}) async {
+    final page = events;
     final op = await _db.getActiveOperation();
 
     final vectorClock = <String, int>{};

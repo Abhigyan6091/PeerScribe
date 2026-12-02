@@ -9,7 +9,9 @@ import '../identity/node_identity.dart';
 import '../protocol/sync_bundle.dart';
 import '../settings/app_settings.dart';
 import '../storage/database_helper.dart';
+import '../gateway/team_keyring.dart';
 import 'ble_link.dart';
+import 'have_summary.dart';
 import 'sync_manager.dart';
 
 const int defaultTacticalMobilePort = 4322;
@@ -275,19 +277,32 @@ class LanSyncService {
   LanSyncService._internal()
       : _db = DatabaseHelper(),
         _syncManager = SyncManager(),
-        _identity = NodeIdentity();
+        _identity = NodeIdentity(),
+        keyring = TeamKeyring();
 
   /// Independent node (own database, identity and sessions) — used to run two real peers in
   /// one process for phone-to-phone tests.
-  LanSyncService.isolated({required DatabaseHelper db, required NodeIdentity identity})
+  LanSyncService.isolated({required DatabaseHelper db, required NodeIdentity identity, TeamKeyring? keyring})
       : _db = db,
         _identity = identity,
+        keyring = keyring ?? TeamKeyring.isolated(InMemoryTeamKeyStore()),
         _syncManager = SyncManager.isolated(db: db, identity: identity);
 
   final DatabaseHelper _db;
   final SyncManager _syncManager;
   final NodeIdentity _identity;
   DatabaseHelper get database => _db;
+
+  /// Team keys for the internet gateway; exchanged inside the encrypted phone-to-phone sync.
+  final TeamKeyring keyring;
+
+  /// What this phone holds, for the "swap what you have" sync.
+  Future<HaveSummary> haveSummary() async => HaveSummary.fromSequences(await _db.getHeldSequences());
+
+  Future<Map<String, dynamic>> _extras() async {
+    await keyring.load();
+    return {'have': (await haveSummary()).toJson(), 'team_keys': keyring.export()};
+  }
 
   static final crypto_pkg.AesGcm _aesGcm = crypto_pkg.AesGcm.with256bits();
   static const Uuid _uuid = Uuid();
@@ -991,19 +1006,40 @@ class LanSyncService {
     final ingest = await _syncManager.ingestBundle(_bundleFrom(decrypted, events, fallbackOrigin: peerId),
         authenticatedPeerId: peerId, preRejected: malformed);
     _logRejected(ingest.rejectedEvents);
+    if (decrypted['team_keys'] != null) await keyring.merge(decrypted['team_keys']);
 
     final pageEvents = (body['page_events'] as num?)?.toInt().clamp(1, syncPageEvents) ?? syncPageEvents;
     final pageBytes = (body['page_bytes'] as num?)?.toInt().clamp(10000, syncPageBytes) ?? syncPageBytes;
     final transmitted = session['transmittedOutboxEventIds'] as Set<String>;
-    final outBundle = await _syncManager.createOutboxBundle(
-      localNodeId: nodeId,
-      maxEvents: pageEvents,
-      maxBytes: pageBytes,
-      excludeEventIds: transmitted,
-      excludeActorId: peerId,
-    );
+    final clientHave = HaveSummary.fromJson(decrypted['have']);
+    PeerScribeSyncBundle outBundle;
+    bool hasMore;
+    Map<String, dynamic> extras = const {};
+    if (clientHave != null) {
+      // v1.3 peer: send exactly what it lacks (text first) and tell it what we hold. A phone
+      // always holds what it wrote itself, so records claiming that author are never sent back.
+      bool peerHas(String actor, int seq) => actor == peerId || clientHave.has(actor, seq);
+      await _db.acknowledgeHeldByPeer(peerHas);
+      final (page, more) =
+          await _db.getEventsPeerLacks(peerHas, limit: pageEvents, maxBytes: pageBytes, excludeEventIds: transmitted);
+      outBundle = await _syncManager.bundleOf(localNodeId: nodeId, events: page);
+      hasMore = more;
+      extras = await _extras();
+    } else {
+      // Older peer (phone 1.2.x / desktop): outbox-based exchange as before.
+      outBundle = await _syncManager.createOutboxBundle(
+        localNodeId: nodeId,
+        maxEvents: pageEvents,
+        maxBytes: pageBytes,
+        excludeEventIds: transmitted,
+        excludeActorId: peerId,
+      );
+      hasMore = false;
+    }
     transmitted.addAll(outBundle.events.map((e) => e.eventId));
-    final remaining = await _db.getOutboxPage(limit: 1, excludeEventIds: transmitted, excludeActorId: peerId);
+    if (clientHave == null) {
+      hasMore = (await _db.getOutboxPage(limit: 1, excludeEventIds: transmitted, excludeActorId: peerId)).isNotEmpty;
+    }
     await _db.updatePeerFields(peerId, {
       'last_sync_utc': DateTime.now().toUtc().toIso8601String(),
       'last_seen_utc': DateTime.now().toUtc().toIso8601String(),
@@ -1019,8 +1055,8 @@ class LanSyncService {
         'duplicate_count': ingest.duplicateEventIds.length,
         'rejected_count': ingest.rejectedEvents.length,
         'divergences_count': ingest.divergencesFlagged,
-        'has_more': remaining.isNotEmpty,
-        'encrypted_server_bundle': await encryptPayload(outBundle.toMap(), sessionKey),
+        'has_more': hasMore,
+        'encrypted_server_bundle': await encryptPayload({...outBundle.toMap(), ...extras}, sessionKey),
       })
     );
   }
@@ -1322,15 +1358,30 @@ class LanSyncService {
     final sessionKey = session['sessionKey'] as List<int>;
     var sent = 0, received = 0, rejectedRemote = 0, divergences = 0;
     final sentIds = <String>{};
+    // "Swap what you have": round 0 sends only this phone's summary; the peer answers with what
+    // we lack plus its own summary, and every later page carries exactly what the peer lacks.
+    // Older peers answer without a summary, and the exchange falls back to the outbox.
+    HaveSummary? peerHave;
+    var legacy = false;
     try {
       for (var round = 0; round < maxSyncRounds; round++) {
-        final bundle = await _syncManager.createOutboxBundle(
-          localNodeId: nodeId,
-          maxEvents: t.pageEvents,
-          maxBytes: t.pageBytes,
-          excludeEventIds: sentIds,
-          excludeActorId: serverNodeId,
-        );
+        final PeerScribeSyncBundle bundle;
+        if (peerHave != null) {
+          final h = peerHave;
+          final (page, _) = await _db.getEventsPeerLacks((a, q) => a == serverNodeId || h.has(a, q),
+              limit: t.pageEvents, maxBytes: t.pageBytes, excludeEventIds: sentIds);
+          bundle = await _syncManager.bundleOf(localNodeId: nodeId, events: page);
+        } else if (legacy) {
+          bundle = await _syncManager.createOutboxBundle(
+            localNodeId: nodeId,
+            maxEvents: t.pageEvents,
+            maxBytes: t.pageBytes,
+            excludeEventIds: sentIds,
+            excludeActorId: serverNodeId,
+          );
+        } else {
+          bundle = await _syncManager.bundleOf(localNodeId: nodeId, events: const []);
+        }
         final pageIds = bundle.events.map((e) => e.eventId).toList();
         sentIds.addAll(pageIds);
 
@@ -1343,7 +1394,7 @@ class LanSyncService {
               'sender_node_id': nodeId,
               'page_events': t.pageEvents,
               'page_bytes': t.pageBytes,
-              'encrypted_payload': await encryptPayload(bundle.toMap(), sessionKey),
+              'encrypted_payload': await encryptPayload({...bundle.toMap(), ...await _extras()}, sessionKey),
             },
             headers: _authHeaders(session),
             timeout: const Duration(seconds: 30),
@@ -1370,8 +1421,11 @@ class LanSyncService {
 
         var inbound = 0;
         final enc = resp['encrypted_server_bundle'] as Map<String, dynamic>?;
+        HaveSummary? theirs;
         if (enc != null) {
           final dec = (await decryptPayload(enc, sessionKey)) as Map<String, dynamic>;
+          theirs = HaveSummary.fromJson(dec['have']);
+          if (dec['team_keys'] != null) await keyring.merge(dec['team_keys']);
           final (events, malformed) = SyncManager.parseEvents(dec['events'] as List? ?? const []);
           inbound = events.length + malformed.length;
           final r = await _syncManager.ingestBundle(
@@ -1393,6 +1447,21 @@ class LanSyncService {
         }
 
         final serverHasMore = resp['has_more'] == true;
+        if (theirs != null) {
+          peerHave = theirs;
+          // The peer holds these: delivered.
+          await _db.acknowledgeHeldByPeer((a, q) => a == serverNodeId || theirs!.has(a, q));
+        } else if (round == 0 && peerHave == null) {
+          legacy = true;
+        }
+        if (round == 0 && peerHave != null) {
+          final h = peerHave;
+          final (next, _) =
+              await _db.getEventsPeerLacks((a, q) => a == serverNodeId || h.has(a, q), limit: 1, excludeEventIds: sentIds);
+          if (next.isEmpty && !serverHasMore) break; // both already up to date
+          continue;
+        }
+        if (round == 0 && legacy) continue;
         if (pageIds.isEmpty && !serverHasMore) break;
         if (pageIds.isEmpty && inbound == 0) break;
       }

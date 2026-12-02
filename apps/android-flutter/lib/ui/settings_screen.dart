@@ -11,6 +11,7 @@ import '../core/sync/network_controller.dart';
 import 'profile_screen.dart';
 import 'theme.dart';
 import 'widgets/dialogs.dart';
+import 'widgets/internet_sync_section.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -128,6 +129,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ? const Icon(Icons.check_circle, color: TacticalTheme.triageGreen)
                 : TextButton(onPressed: () => _request(c), child: const Text('ALLOW')),
           ),
+        const Divider(),
+        const InternetSyncSection(),
         const Divider(),
         ListTile(
           contentPadding: EdgeInsets.zero,
