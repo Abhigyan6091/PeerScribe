@@ -1,12 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../core/gateway/internet_gateway.dart';
 import '../../core/settings/app_settings.dart';
 import '../theme.dart';
-import 'dialogs.dart';
 import 'format.dart';
 
 /// One-line internet gateway status, e.g. "Online (2/3 relays) • 40 uploaded • 12 downloaded".
@@ -24,7 +22,7 @@ String gatewaySummary(GatewayStatus s) {
   ].join(' • ');
 }
 
-/// Settings section: on/off, live status, team code to share, join with a code.
+/// Settings section: on/off, live status, sync now.
 class InternetSyncSection extends StatefulWidget {
   const InternetSyncSection({super.key});
   @override
@@ -41,9 +39,6 @@ class _InternetSyncSectionState extends State<InternetSyncSection> {
     _sub = _gw.statusStream.listen((_) {
       if (mounted) setState(() {});
     });
-    _gw.keyring.load().then((_) {
-      if (mounted) setState(() {});
-    });
   }
 
   @override
@@ -52,40 +47,18 @@ class _InternetSyncSectionState extends State<InternetSyncSection> {
     super.dispose();
   }
 
-  Future<void> _join() async {
-    final code = await showDialog<String>(
-      context: context,
-      builder: (_) => TextPromptDialog(
-        title: 'JOIN TEAM',
-        message: 'Paste the team code a member of your medical team sent you. '
-            'Phones that meet nearby share it automatically; this is only for members far away.',
-        hint: 'PST1-…',
-        confirmLabel: 'JOIN',
-        fieldKey: const Key('team_code_field'),
-        confirmKey: const Key('team_code_join'),
-        validator: (v) => v.trim().startsWith('PST1-') ? null : 'Not a PeerScribe team code',
-      ),
-    );
-    if (code == null || !mounted) return;
-    final ok = await _gw.keyring.join(code);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      backgroundColor: ok ? TacticalTheme.triageGreen : TacticalTheme.triageRed,
-      content: Text(ok ? 'Joined. Team records will download over the internet.' : 'That code is not valid.'),
-    ));
-    setState(() {});
-  }
-
   @override
   Widget build(BuildContext context) {
     final on = AppSettings().internetSync;
     final s = _gw.status;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('INTERNET SYNC (MEDICAL TEAM)', style: TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
-      const Text(
-          'When this phone has internet it uploads the team’s records (encrypted) and downloads everything the '
-          'team uploaded, then passes it on to nearby phones. Text goes first, photos after.',
-          style: TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
+      const Text('INTERNET SYNC (ALL RESPONDERS)', style: TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
+      Text(
+          'When this phone has internet, every new record goes online at once and is delivered to every PeerScribe '
+          'medical responder and coordinator; records from them arrive here live and are passed on to nearby phones. '
+          'Full sync every ${InternetGateway.fullSyncInterval.inMinutes} min and whenever the app is opened. '
+          'Text goes first, photos after.',
+          style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
       SwitchListTile(
         key: const Key('internet_sync'),
         contentPadding: EdgeInsets.zero,
@@ -100,26 +73,20 @@ class _InternetSyncSectionState extends State<InternetSyncSection> {
       ),
       if (s.lastError != null && on && !s.online)
         Text('Last relay message: ${s.lastError}', style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
-      Wrap(spacing: 8, children: [
+      if (on)
         OutlinedButton.icon(
-          key: const Key('copy_team_code'),
-          icon: const Icon(Icons.share, size: 18),
-          label: const Text('COPY TEAM CODE'),
-          onPressed: () async {
-            await _gw.keyring.load();
-            await Clipboard.setData(ClipboardData(text: _gw.keyring.teamCode()));
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text('Team code copied. Send it only to members of your medical team who are far away.')));
-          },
+          key: const Key('internet_sync_now'),
+          icon: const Icon(Icons.cloud_sync, size: 18),
+          label: const Text('SYNC WITH INTERNET NOW'),
+          onPressed: s.running ? () => _gw.syncNow() : null,
         ),
-        OutlinedButton.icon(
-          key: const Key('join_team'),
-          icon: const Icon(Icons.group_add, size: 18),
-          label: const Text('JOIN TEAM'),
-          onPressed: _join,
-        ),
-      ]),
+      const SizedBox(height: 6),
+      const Text(
+          'Privacy: records are encrypted with a key that every copy of PeerScribe has. People browsing the '
+          'internet relays cannot read them, but anyone with the PeerScribe app can. Turn this off for data '
+          'that must stay within your own team.',
+          key: Key('internet_privacy'),
+          style: TextStyle(color: TacticalTheme.triageYellow, fontSize: 11)),
     ]);
   }
 }

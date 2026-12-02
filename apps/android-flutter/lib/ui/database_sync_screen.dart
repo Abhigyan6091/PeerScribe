@@ -77,6 +77,7 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
       await _net.syncNow(id);
     }
     await _net.tick(); // also picks up nearby phones not yet known
+    await InternetGateway().syncNow(); // and the internet, if this phone is online
     if (!mounted) return;
     setState(() => _syncingAll = false);
     await _load();

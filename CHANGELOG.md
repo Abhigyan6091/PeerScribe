@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.1 — 2026-12-03
+
+### Changed (requested)
+- **Open responder network: no team codes.** The internet gateway now shares every record with **every PeerScribe medical responder and coordinator** online. The team key, team code and "Join team" are removed.
+  - Records are encrypted with one key built into the app.
+  - **Privacy trade-off:** this hides records from people browsing the relays, but anyone with the PeerScribe app can read them. This is stated in Settings → Internet sync.
+  - Signatures still prevent forged or altered records.
+- **Internet sync triggers:**
+  1. **New entry:** every new record (created here, or received from a nearby phone) is uploaded within about 1 s. Phones that are online receive it live.
+  2. **Every 2 minutes:** a full internet sync uploads anything pending and fetches anything missed.
+  3. **Internet coming back:** relays that are down are retried every 30 s. On reconnect, pending records upload and missed records download.
+  4. **App opened:** when the app comes back to the screen, it syncs with nearby phones and the internet at once.
+  5. **Manual:** "Sync all now" (Database Sync) and "Sync with internet now" (Settings).
+- **LAN sync:** phones no longer exchange team keys. Phones on 1.3.0 still sync with 1.3.1, but internet uploads made by a 1.3.0 phone under its old team key cannot be read by 1.3.1.
+
+### Fixed
+- **Late relay messages:** a relay message arriving just after internet sync stopped (DORMANT, setting off) no longer raises an error.
+
 ## 1.3.0 — 2026-12-03
 
 ### Added (requested)

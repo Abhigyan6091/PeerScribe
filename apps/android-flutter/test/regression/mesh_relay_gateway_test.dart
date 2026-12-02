@@ -11,7 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:peerscribe_mobile/core/clinical/patient_repository.dart';
 import 'package:peerscribe_mobile/core/gateway/internet_gateway.dart';
 import 'package:peerscribe_mobile/core/gateway/nostr.dart';
-import 'package:peerscribe_mobile/core/gateway/team_keyring.dart';
+import 'package:peerscribe_mobile/core/gateway/network_key.dart';
 import 'package:peerscribe_mobile/core/identity/node_identity.dart';
 import 'package:peerscribe_mobile/core/protocol/event_factory.dart';
 import 'package:peerscribe_mobile/core/settings/app_settings.dart';
@@ -38,14 +38,14 @@ class Phone {
     await db.initDatabase();
     identity = NodeIdentity.isolated();
     await identity.init(store: InMemoryIdentityKeyStore());
-    lan = LanSyncService.isolated(db: db, identity: identity, keyring: TeamKeyring.isolated(InMemoryTeamKeyStore()));
+    lan = LanSyncService.isolated(db: db, identity: identity);
     port = await lan.startServer(port: 0);
     factory = EventFactory(db: db, identity: identity);
     repo = PatientRepository(db: db);
   }
 
   Future<void> goOnline(String relayUrl) async {
-    gateway = InternetGateway.isolated(db: db, identity: identity, keyring: lan.keyring, relays: [relayUrl]);
+    gateway = InternetGateway.isolated(db: db, identity: identity, relays: [relayUrl]);
     await gateway!.start();
   }
 
@@ -103,6 +103,16 @@ class FakeRelay {
       }, onDone: () => _subs.remove(ws));
     });
     return 'ws://127.0.0.1:${_server.port}';
+  }
+
+  /// Stores an event as if another client had published it, and delivers it to live subscribers.
+  void inject(Map<String, dynamic> ev) {
+    stored.add(ev);
+    _subs.forEach((s, filters) {
+      filters.forEach((id, f) {
+        if (_matches(f, ev)) s.add(jsonEncode(['EVENT', id, ev]));
+      });
+    });
   }
 
   bool _matches(Map<String, dynamic> f, Map<String, dynamic> ev) {
@@ -230,21 +240,13 @@ void main() {
       expect(HaveSummary.fromJson({'bad': 'x', 'n1': {'m': -1}})!.actors, isEmpty);
     });
 
-    test('phones that meet share their team keys and agree on one', () async {
-      final a = await phone('A'), b = await phone('B');
-      await a.lan.keyring.load();
-      await b.lan.keyring.load();
-      expect(a.lan.keyring.current.id, isNot(b.lan.keyring.current.id));
-      await a.syncWith(b);
-      expect(a.lan.keyring.all.length, 2);
-      expect(b.lan.keyring.all.length, 2);
-      expect(a.lan.keyring.current.id, b.lan.keyring.current.id);
-    });
   });
 
   group('sync triggers', () {
-    test('auto sync runs every 15 s', () {
+    test('auto sync runs every 15 s nearby; internet full sync every 2 min; down relays retried every 30 s', () {
       expect(NetworkController.tickInterval, const Duration(seconds: 15));
+      expect(InternetGateway.fullSyncInterval, const Duration(minutes: 2));
+      expect(InternetGateway.reconnectInterval, const Duration(seconds: 30));
     });
 
     test('a new casualty is sent to a nearby phone at once, without waiting for the timer', () async {
@@ -292,10 +294,9 @@ void main() {
     });
     tearDown(() async => relay.close());
 
-    test('A (online) uploads; a team member far away downloads and passes it to a nearby phone', () async {
+    test('A (online) uploads; a responder far away who never met anyone gets it and passes it on', () async {
       final e = await phone('E'), a = await phone('A'), far = await phone('Far'), farNeighbour = await phone('FarN');
-      // Team members met earlier (keys shared on contact); Far is now in another place.
-      await a.syncWith(far);
+      // No team codes: Far has never met A, E or anyone else.
       final casualty = await e.repo.createPatient(factory: e.factory);
       await a.syncWith(e); // the record reached A through the mesh
 
@@ -310,25 +311,48 @@ void main() {
       expect(await farNeighbour.has(casualty), isTrue);
     });
 
-    test('a member far away joins with a team code; another team cannot read anything', () async {
-      final a = await phone('A'), remote = await phone('R'), outsider = await phone('O');
-      final casualty = await a.repo.createPatient(factory: a.factory);
+    test('a new record goes online at once, without waiting for the 2-minute sync', () async {
+      final a = await phone('A'), b = await phone('B');
       await a.goOnline(url);
-      await waitUntil(() async => relay.stored.isNotEmpty);
-      await a.lan.keyring.load();
-      expect(await remote.lan.keyring.join(a.lan.keyring.teamCode()), isTrue);
-      expect(await remote.lan.keyring.join('PST1-garbage'), isFalse);
-      await remote.goOnline(url);
-      await outsider.goOnline(url);
-      await waitUntil(() => remote.has(casualty));
+      await b.goOnline(url);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final sw = Stopwatch()..start();
+      final casualty = await a.repo.createPatient(factory: a.factory);
+      await waitUntil(() => b.has(casualty), timeout: const Duration(seconds: 10));
+      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test('"sync now" uploads what is pending and fetches what was missed', () async {
+      final a = await phone('A'), b = await phone('B');
+      await a.goOnline(url);
+      await b.goOnline(url);
+      await b.gateway!.stop(); // B misses A's upload
+      final casualty = await a.repo.createPatient(factory: a.factory);
+      await waitUntil(() async => (await a.db.getGatewayPendingCount()) == 0);
+      await b.goOnline(url);
+      await b.gateway!.syncNow();
+      await waitUntil(() => b.has(casualty));
+    });
+
+    test('uploads that are not PeerScribe records are ignored', () async {
+      final b = await phone('B');
+      await b.goOnline(url);
+      final k = NostrKey.generate();
+      relay.inject(NostrEvent.sign(k, kind: peerscribeNostrKind, tags: [
+        ['d', 'x'],
+        ['t', NetworkKey.instance.tag],
+      ], content: jsonEncode({'v': 1, 'k': 'someone-else', 'n': 'AAAA', 'c': 'AAAA'})).toJson());
+      relay.inject(NostrEvent.sign(k, kind: peerscribeNostrKind, tags: [
+        ['d', 'y'],
+        ['t', NetworkKey.instance.tag],
+      ], content: jsonEncode({'v': 1, 'k': NetworkKey.instance.id, 'n': base64.encode(List.filled(12, 1)), 'c': base64.encode(List.filled(40, 2))})).toJson());
       await Future<void>.delayed(const Duration(seconds: 1));
-      expect(await outsider.has(casualty), isFalse);
-      expect(outsider.gateway!.status.downloaded, 0);
+      expect(b.gateway!.status.downloaded, 0);
+      expect(await b.db.getEventCount(), 0);
     });
 
     test('photos are uploaded after text, in parts, and arrive intact', () async {
       final a = await phone('A'), b = await phone('B');
-      await a.syncWith(b); // same team
       final p = await a.repo.createPatient(factory: a.factory);
       final rnd = Random(7);
       final photo = base64.encode(List<int>.generate(120000, (_) => rnd.nextInt(256)));
@@ -348,7 +372,7 @@ void main() {
     test('a phone with no internet keeps records queued and uploads them when it comes online', () async {
       final a = await phone('A');
       final casualty = await a.repo.createPatient(factory: a.factory);
-      a.gateway = InternetGateway.isolated(db: a.db, identity: a.identity, keyring: a.lan.keyring, relays: ['ws://127.0.0.1:1']);
+      a.gateway = InternetGateway.isolated(db: a.db, identity: a.identity, relays: ['ws://127.0.0.1:1']);
       await a.gateway!.start();
       await Future<void>.delayed(const Duration(seconds: 1));
       expect(a.gateway!.status.online, isFalse);
@@ -356,7 +380,6 @@ void main() {
       await a.gateway!.stop();
 
       final b = await phone('B');
-      await a.syncWith(b);
       await a.goOnline(url);
       await b.goOnline(url);
       await waitUntil(() async => (await a.db.getGatewayPendingCount()) == 0);

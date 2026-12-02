@@ -11,7 +11,7 @@ import '../settings/app_settings.dart';
 import '../storage/database_helper.dart';
 import '../sync/sync_manager.dart';
 import 'nostr.dart';
-import 'team_keyring.dart';
+import 'network_key.dart';
 
 /// Snapshot for the Settings / Database Sync screens.
 class GatewayStatus {
@@ -24,6 +24,7 @@ class GatewayStatus {
   final int skippedTooLarge;
   final DateTime? lastUpload;
   final DateTime? lastDownload;
+  final DateTime? lastFullSync;
   final String? lastError;
   const GatewayStatus({
     required this.running,
@@ -35,44 +36,53 @@ class GatewayStatus {
     required this.skippedTooLarge,
     this.lastUpload,
     this.lastDownload,
+    this.lastFullSync,
     this.lastError,
   });
   bool get online => relaysConnected > 0;
 }
 
-/// Internet gateway over Nostr relays.
+/// Internet gateway over Nostr relays: the open PeerScribe responder network.
 ///
 /// Any phone that has internet (mobile data or Wi-Fi with internet) automatically:
-///  * uploads every record it holds that is not on the internet yet — its own and those it
-///    received from nearby phones — text first, photos last (split into parts);
-///  * downloads every record the team uploaded, and passes them on to nearby phones through the
-///    normal phone-to-phone sync.
-/// So a casualty created on a phone with no internet reaches the whole medical team as soon as
-/// any phone that has it (directly or through other phones) gets internet.
+///  * uploads every record it holds that is not on the internet yet (its own and those it
+///    received from nearby phones), text first, photos last (split into parts);
+///  * receives, live, every record any PeerScribe phone uploads, and passes them on to nearby
+///    phones through the normal phone-to-phone sync.
+/// No team codes: every PeerScribe medical responder and coordinator gets every record.
 ///
-/// Privacy: records are compressed and encrypted (AES-256-GCM) with the team key before they
-/// leave the phone; relays see only ciphertext, a random per-device Nostr key, a keyed
-/// non-reversible team tag, sizes and times. Every record keeps its own Ed25519 signature and is
-/// verified again on download.
+/// Triggers: a new record (upload at once), a full sync every 2 minutes, internet coming back
+/// (relays retried every 30 s), the app being opened, and "Sync all now".
+///
+/// Privacy: records are compressed and encrypted with the app-wide [NetworkKey]. That hides them
+/// from people browsing the relays, but anyone with the PeerScribe app can read them. Every
+/// record keeps its author's Ed25519 signature and is verified again on download.
 class InternetGateway {
   static final InternetGateway _instance = InternetGateway._internal();
   factory InternetGateway() => _instance;
   InternetGateway._internal()
       : _db = DatabaseHelper(),
         _sync = SyncManager(),
-        keyring = TeamKeyring(),
         relays = defaultRelays;
 
   /// Independent gateway (own database and keys) for tests.
   InternetGateway.isolated({
     required DatabaseHelper db,
     required NodeIdentity identity,
-    required this.keyring,
     required this.relays,
   })  : _db = db,
         _sync = SyncManager.isolated(db: db, identity: identity);
 
   static const List<String> defaultRelays = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
+
+  /// Full internet sync (upload anything pending + fetch anything missed).
+  static const Duration fullSyncInterval = Duration(minutes: 2);
+  /// How often a relay that is down is retried, so internet coming back is noticed quickly.
+  static const Duration reconnectInterval = Duration(seconds: 30);
+  /// A new record is uploaded this soon after it is stored.
+  static const Duration newRecordDelay = Duration(milliseconds: 500);
+
+  final NetworkKey _net = NetworkKey.instance;
 
   /// Ciphertext characters per relay event (relays commonly accept 64 KB+; this stays well below).
   static const int maxChunkChars = 32000;
@@ -83,7 +93,6 @@ class InternetGateway {
 
   final DatabaseHelper _db;
   final SyncManager _sync;
-  final TeamKeyring keyring;
   List<String> relays;
 
   static final cg.AesGcm _aes = cg.AesGcm.with256bits();
@@ -93,7 +102,9 @@ class InternetGateway {
   bool _publishing = false;
   bool _republish = false;
   Timer? _timer;
+  Timer? _reconnect;
   Timer? _debounce;
+  DateTime? _lastFullSync;
   NostrKey? _key;
   final Set<String> _seen = {};
   final Map<String, Map<int, String>> _parts = {};
@@ -119,6 +130,7 @@ class InternetGateway {
         skippedTooLarge: _skipped,
         lastUpload: _lastUpload,
         lastDownload: _lastDownload,
+        lastFullSync: _lastFullSync,
         lastError: _lastError,
       );
 
@@ -143,7 +155,6 @@ class InternetGateway {
       return;
     }
     _running = true;
-    await keyring.load();
     _key = await _loadKey();
     _pending = await _db.getGatewayPendingCount();
     for (final url in relays) {
@@ -151,19 +162,33 @@ class InternetGateway {
       _conns.add(conn);
       unawaited(conn.connect());
     }
-    _subs.add(_db.inserted.listen((_) => _schedulePublish()));
-    _subs.add(keyring.changes.listen((_) async {
-      for (final c in _conns.where((c) => c.isConnected)) {
-        _subscribe(c, full: true); // read what was uploaded under the new key
-      }
-      await _publishKeyNotice();
-    }));
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
+    // Trigger 1: every new record (created here or received from a nearby phone) goes online
+    // at once.
+    _subs.add(_db.inserted.listen((_) => _schedulePublish(delay: newRecordDelay)));
+    // Trigger 2: full sync every 2 minutes.
+    _timer = Timer.periodic(fullSyncInterval, (_) => syncNow());
+    // Trigger 3: internet coming back. Relays that are down are retried every 30 s; when one
+    // connects, pending records upload and missed records download (see _onOpen).
+    _reconnect = Timer.periodic(reconnectInterval, (_) {
       for (final c in _conns) {
         c.kick();
       }
-      _schedulePublish(delay: Duration.zero);
     });
+    _emit();
+  }
+
+  /// Full internet sync now: reconnect, fetch anything missed, upload anything pending. Also
+  /// called when the app is opened and from "Sync all now".
+  Future<void> syncNow() async {
+    if (!_running) return;
+    for (final c in _conns) {
+      c.kick();
+    }
+    for (final c in _conns.where((c) => c.isConnected)) {
+      await _subscribe(c);
+    }
+    _lastFullSync = DateTime.now();
+    await publishPending();
     _emit();
   }
 
@@ -171,6 +196,7 @@ class InternetGateway {
     if (!_running) return;
     _running = false;
     _timer?.cancel();
+    _reconnect?.cancel();
     _debounce?.cancel();
     for (final s in _subs) {
       await s.cancel();
@@ -209,16 +235,18 @@ class InternetGateway {
       'peerscribe',
       {
         'kinds': [peerscribeNostrKind],
-        '#t': [for (final k in keyring.all) k.tag],
+        '#t': [_net.tag],
         if (since > 0) 'since': since,
       }
     ]);
   }
 
   void _onMessage(RelayConnection c, List<dynamic> msg) {
+    if (!_running) return;
     switch (msg[0]) {
       case 'EVENT':
-        if (msg.length >= 3) unawaited(_handleEvent(NostrEvent.fromJson(msg[2])));
+        // A bad or late message must never crash the app (e.g. arriving just after DORMANT).
+        if (msg.length >= 3) unawaited(_handleEvent(NostrEvent.fromJson(msg[2])).catchError((_) {}));
       case 'NOTICE':
       case 'CLOSED':
         _lastError = '${c.url}: ${msg.last}';
@@ -227,13 +255,13 @@ class InternetGateway {
   }
 
   Future<void> _handleEvent(NostrEvent? e) async {
-    if (e == null || e.kind != peerscribeNostrKind || !_seen.add(e.id)) return;
+    if (!_running || e == null || e.kind != peerscribeNostrKind || !_seen.add(e.id)) return;
     if (_seen.length > 20000) _seen.clear();
     final since = int.tryParse(await _db.kvGet('gateway_since') ?? '') ?? 0;
     if (e.createdAt > since) await _db.kvSet('gateway_since', '${e.createdAt}');
     if (e.pubkey == _key?.publicKeyHex) return; // our own upload
     final tag = e.tag('t');
-    if (tag == null || !keyring.all.any((k) => k.tag == tag)) return;
+    if (tag != _net.tag) return;
     Map<String, dynamic> env;
     try {
       env = jsonDecode(e.content) as Map<String, dynamic>;
@@ -253,15 +281,13 @@ class InternetGateway {
     } else {
       cipher = env['c'] as String? ?? '';
     }
-    final key = keyring.byId(env['k'] as String? ?? '');
-    if (key == null) return; // a key we don't have (another team)
+    if (env['k'] != _net.id) return; // not a PeerScribe network upload
     Map<String, dynamic> payload;
     try {
-      payload = await _decrypt(key, env['n'] as String, cipher);
+      payload = await _decrypt(env['n'] as String, cipher);
     } catch (_) {
       return; // tampered or not ours
     }
-    if (payload['team_keys'] != null) await keyring.merge(payload['team_keys']);
     final rawEvents = payload['events'] as List? ?? const [];
     if (rawEvents.isEmpty) return;
     final (events, malformed) = SyncManager.parseEvents(rawEvents);
@@ -322,7 +348,7 @@ class InternetGateway {
           bytes += size;
           if (bytes > maxBatchRawBytes) break; // a single large record (photo) goes alone
         }
-        final result = await _publishEnvelope({'events': batch, 'team_keys': keyring.export()});
+        final result = await _publishEnvelope({'events': batch});
         if (result == _Publish.tooLarge) {
           _skipped += ids.length;
           await _db.markGatewaySent(ids); // kept on phones; not uploaded
@@ -336,9 +362,15 @@ class InternetGateway {
         _pending = await _db.getGatewayPendingCount();
         _emit();
       }
+    } catch (_) {
+      // Stopped mid-upload (DORMANT / wipe): the remaining records upload next time.
     } finally {
       _publishing = false;
-      _pending = await _db.getGatewayPendingCount();
+      if (_running) {
+        try {
+          _pending = await _db.getGatewayPendingCount();
+        } catch (_) {}
+      }
       _emit();
       if (_republish) {
         _republish = false;
@@ -347,18 +379,9 @@ class InternetGateway {
     }
   }
 
-  /// When the team key set changes, tell members who only hold an older key about the others.
-  Future<void> _publishKeyNotice() async {
-    if (keyring.all.length < 2 || !_conns.any((c) => c.isConnected)) return;
-    for (final k in keyring.all) {
-      if (k.id == keyring.current.id) continue;
-      await _publishEnvelope({'events': const [], 'team_keys': keyring.export()}, key: k);
-    }
-  }
-
-  Future<_Publish> _publishEnvelope(Map<String, dynamic> payload, {TeamKey? key}) async {
-    final k = key ?? keyring.current;
-    final (nonce, cipher) = await _encrypt(k, payload);
+  Future<_Publish> _publishEnvelope(Map<String, dynamic> payload) async {
+    final k = _net;
+    final (nonce, cipher) = await _encrypt(payload);
     if (cipher.length <= maxChunkChars) {
       final ev = NostrEvent.sign(_key!, kind: peerscribeNostrKind, tags: [
         ['d', randomHex(12)],
@@ -392,19 +415,19 @@ class InternetGateway {
 
   // ------------------------------------------------------------------ crypto
 
-  Future<(String, String)> _encrypt(TeamKey k, Map<String, dynamic> payload) async {
+  Future<(String, String)> _encrypt(Map<String, dynamic> payload) async {
     final plain = gzip.encode(utf8.encode(jsonEncode(payload)));
     final nonce = _aes.newNonce();
-    final box = await _aes.encrypt(plain, secretKey: cg.SecretKey(k.key), nonce: nonce);
+    final box = await _aes.encrypt(plain, secretKey: cg.SecretKey(_net.key), nonce: nonce);
     return (base64.encode(nonce), base64.encode([...box.cipherText, ...box.mac.bytes]));
   }
 
-  Future<Map<String, dynamic>> _decrypt(TeamKey k, String nonceB64, String cipherB64) async {
+  Future<Map<String, dynamic>> _decrypt(String nonceB64, String cipherB64) async {
     final all = base64.decode(cipherB64);
     if (all.length < 16) throw const FormatException('short');
     final box = cg.SecretBox(all.sublist(0, all.length - 16),
         nonce: base64.decode(nonceB64), mac: cg.Mac(all.sublist(all.length - 16)));
-    final plain = await _aes.decrypt(box, secretKey: cg.SecretKey(k.key));
+    final plain = await _aes.decrypt(box, secretKey: cg.SecretKey(_net.key));
     return jsonDecode(utf8.decode(gzip.decode(plain))) as Map<String, dynamic>;
   }
 }

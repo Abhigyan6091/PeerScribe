@@ -9,7 +9,6 @@ import '../identity/node_identity.dart';
 import '../protocol/sync_bundle.dart';
 import '../settings/app_settings.dart';
 import '../storage/database_helper.dart';
-import '../gateway/team_keyring.dart';
 import 'ble_link.dart';
 import 'have_summary.dart';
 import 'sync_manager.dart';
@@ -277,15 +276,13 @@ class LanSyncService {
   LanSyncService._internal()
       : _db = DatabaseHelper(),
         _syncManager = SyncManager(),
-        _identity = NodeIdentity(),
-        keyring = TeamKeyring();
+        _identity = NodeIdentity();
 
   /// Independent node (own database, identity and sessions) — used to run two real peers in
   /// one process for phone-to-phone tests.
-  LanSyncService.isolated({required DatabaseHelper db, required NodeIdentity identity, TeamKeyring? keyring})
+  LanSyncService.isolated({required DatabaseHelper db, required NodeIdentity identity})
       : _db = db,
         _identity = identity,
-        keyring = keyring ?? TeamKeyring.isolated(InMemoryTeamKeyStore()),
         _syncManager = SyncManager.isolated(db: db, identity: identity);
 
   final DatabaseHelper _db;
@@ -293,16 +290,10 @@ class LanSyncService {
   final NodeIdentity _identity;
   DatabaseHelper get database => _db;
 
-  /// Team keys for the internet gateway; exchanged inside the encrypted phone-to-phone sync.
-  final TeamKeyring keyring;
-
   /// What this phone holds, for the "swap what you have" sync.
   Future<HaveSummary> haveSummary() async => HaveSummary.fromSequences(await _db.getHeldSequences());
 
-  Future<Map<String, dynamic>> _extras() async {
-    await keyring.load();
-    return {'have': (await haveSummary()).toJson(), 'team_keys': keyring.export()};
-  }
+  Future<Map<String, dynamic>> _extras() async => {'have': (await haveSummary()).toJson()};
 
   static final crypto_pkg.AesGcm _aesGcm = crypto_pkg.AesGcm.with256bits();
   static const Uuid _uuid = Uuid();
@@ -1006,7 +997,6 @@ class LanSyncService {
     final ingest = await _syncManager.ingestBundle(_bundleFrom(decrypted, events, fallbackOrigin: peerId),
         authenticatedPeerId: peerId, preRejected: malformed);
     _logRejected(ingest.rejectedEvents);
-    if (decrypted['team_keys'] != null) await keyring.merge(decrypted['team_keys']);
 
     final pageEvents = (body['page_events'] as num?)?.toInt().clamp(1, syncPageEvents) ?? syncPageEvents;
     final pageBytes = (body['page_bytes'] as num?)?.toInt().clamp(10000, syncPageBytes) ?? syncPageBytes;
@@ -1425,7 +1415,6 @@ class LanSyncService {
         if (enc != null) {
           final dec = (await decryptPayload(enc, sessionKey)) as Map<String, dynamic>;
           theirs = HaveSummary.fromJson(dec['have']);
-          if (dec['team_keys'] != null) await keyring.merge(dec['team_keys']);
           final (events, malformed) = SyncManager.parseEvents(dec['events'] as List? ?? const []);
           inbound = events.length + malformed.length;
           final r = await _syncManager.ingestBundle(

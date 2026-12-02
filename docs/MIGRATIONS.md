@@ -65,3 +65,9 @@ Regression test: `test/regression/database_regression_test.dart` → *migrates a
 - **Content:** `{"v":1,"k":<key id>,"n":<nonce>,"c":<AES-256-GCM ciphertext of gzip(JSON {events, team_keys})>}`.
 - **Large payloads** are split into parts, adding `g` (group), `i` (index) and `of` (count). There are at most 64 parts of 32 000 characters. Anything larger stays phone-to-phone only.
 - **Default relays:** `wss://relay.damus.io`, `wss://nos.lol`, `wss://relay.primal.net`.
+
+## 1.3.1: open network key (no team keys)
+
+- **Network key:** the gateway encrypts with a single app-wide key, `SHA-256("PeerScribe open responder network v1")`. Its relay tag and key id are derived from that key.
+- **Envelope:** `{"events": [...]}`, with no `team_keys`. LAN bundles no longer carry `team_keys`; a `team_keys` field from a 1.3.0 peer is ignored.
+- **1.3.0 team keys:** keys stored on 1.3.0 phones are no longer used.
