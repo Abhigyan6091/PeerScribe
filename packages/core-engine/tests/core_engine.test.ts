@@ -45,6 +45,7 @@ import {
   generateX25519KeyPair,
   NoiseHandshakeSession,
   createNostrMeshEvent,
+  blindGeohashTag,
   decryptNostrMeshEvent,
   NostrGatewayService,
   deriveNostrPublicKey,
@@ -440,7 +441,10 @@ test('BitChat Nostr: Kind 20042 Mesh Sync Bundle packaging and gateway auto-prom
   const nostrEvent = createNostrMeshEvent(opId, geohash, rawWirePayload, sharedSecret, nodePrivKey);
 
   assert.equal(nostrEvent.kind, 20042);
-  assert.ok(nostrEvent.tags.some(t => t[0] === 'g' && t[1] === geohash));
+  // PS-033: the geohash must never appear in plaintext on public relays.
+  assert.ok(!nostrEvent.tags.some(t => t.includes(geohash)));
+  assert.ok(!JSON.stringify(nostrEvent).includes(geohash));
+  assert.ok(nostrEvent.tags.some(t => t[0] === 'pg' && t[1] === blindGeohashTag(sharedSecret, geohash)));
   assert.ok(nostrEvent.tags.some(t => t[0] === 't' && t[1] === 'peerscribe_mesh_sync'));
 
   // Test Gateway Service

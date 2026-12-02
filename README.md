@@ -4,10 +4,30 @@
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-green.svg)](https://nodejs.org/)
-[![Build Status](https://img.shields.io/badge/Tests-29%20Passing-brightgreen.svg)](#automated-testing--benchmarks)
-[![Dependencies](https://img.shields.io/badge/Dependencies-0%20External-orange.svg)](#technology-stack)
+[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](CHANGELOG.md)
+[![Status](https://img.shields.io/badge/status-research%20prototype-orange.svg)](#11-known-limitations--research-disclaimer)
 [![Protocol](https://img.shields.io/badge/Wire%20Protocol-BitChat%20Binary%20v1.0-blueviolet.svg)](#bitchat-binary-wire-protocol)
 [![Nostr](https://img.shields.io/badge/Nostr%20Mesh-Kind%2020042-purple.svg)](#nostr-global-gateway-bridge)
+
+---
+
+> [!IMPORTANT]
+> ## Implementation status — v1.2.0 (read this first)
+>
+> | Capability | Android app (`apps/android-flutter`) | Notes |
+> |---|---|---|
+> | Local records (SQLite, append-only, outbox) | Implemented | Schema v2, WAL, FK enforced — see `docs/MIGRATIONS.md` |
+> | Device identity | Implemented | Per-install Ed25519 key; node id = hash of public key |
+> | Event signing / verification | Implemented | Ed25519 on every Android event; unsigned events only from the authoring legacy peer |
+> | Pairing | Implemented | On-screen 8-char code + SAS confirmation; persisted, revocable peers |
+> | Data sync transport | **LAN only** (Wi-Fi or hotspot, HTTP + AES-256-GCM) | Devices must share an IP network |
+> | Bluetooth LE | **Discovery only** | Finds nearby devices and their LAN address; no clinical data over BLE |
+> | Wi-Fi Direct, Noise XX, CRDT documents, Nostr relay bridge | **Not in the Android app** | Exist only as TypeScript libraries in `packages/` |
+> | START / JumpSTART | Implemented | Decision support; needs clinical review before operational use |
+> | Speech input | Device speech recogniser (`speech_to_text`) | Offline only if the device has an offline language pack |
+> | Camera / location | Device camera / LocationManager | No simulated fallbacks |
+>
+> Hardware behaviour (Bluetooth, camera, speech, location, background sync) has **not yet been verified on physical devices**; see `qa-report/bluetooth-field-test.md`.
 
 ---
 
@@ -19,7 +39,7 @@ In mass casualty incidents, natural disasters (earthquakes, tsunamis, floods), a
 
 $$\text{\bf "Connectivity is required solely for propagation, never for basic operation."}$$
 
-Every node in PeerScribe—whether an Android smartphone, iOS device, ruggedized Windows laptop, or field tablet—acts as an **autonomous, full logical replica**. There is **no permanent central database**. State is local-first, durable, conflict-resilient, and opportunistically propagated across physical space through peer-to-peer ad-hoc links (BLE, Wi-Fi Direct) and global delay-tolerant relays (Nostr).
+Every node in PeerScribe—whether an Android smartphone, iOS device, ruggedized Windows laptop, or field tablet—acts as an **autonomous, full logical replica**. There is **no permanent central database**. State is local-first, durable, conflict-resilient, and opportunistically propagated across physical space through peer-to-peer links. In v1.2.0 the Android app syncs over a shared Wi-Fi/hotspot network and uses BLE only to discover nearby devices; Wi-Fi Direct and the Nostr relay bridge are design goals implemented only in the TypeScript packages.
 
 ```
                       +-----------------------------+
@@ -200,9 +220,14 @@ flutter pub get
 # Run on connected Android device / emulator
 flutter run
 
-# Build release APK
+# Build debug APK
+flutter build apk --debug
+
+# Build release APK (signed only if android/key.properties exists — see docs/BUILD.md)
 flutter build apk --release
 ```
+
+Supported toolchain: Flutter 3.44.6 (stable), JDK 17, Android SDK platform 36, AGP 8.11.1, Gradle 8.14.3, Kotlin 2.2.20; Node.js >= 22.13 for the JavaScript packages. Full instructions: `docs/BUILD.md`.
 
 ---
 
@@ -262,7 +287,7 @@ npm run benchmark
 ## 9. Offline LAN P2P Synchronization & Nostr Gateway
 
 1. **Local Wi-Fi / Hotspot P2P Sync**:
-   - Responders running PeerScribe on Windows and Android on the same Wi-Fi router or mobile hotspot exchange sync bundles directly over bidirectional WebSockets without requiring Internet access.
+   - Responders running PeerScribe on Windows and Android on the same Wi-Fi router or mobile hotspot exchange AES-256-GCM encrypted sync bundles over authenticated HTTP sessions, without requiring Internet access, after pairing with an on-screen code.
    - Idempotent deduplication guarantees repeated deliveries do not create duplicate clinical actions.
    - Causal vector clocks preserve all updates and detect concurrent safety-critical divergences (`RED` vs `GREEN`), alerting medics immediately.
 2. **Nostr Global Store-and-Forward Gateway**:
@@ -292,9 +317,9 @@ The repository includes enterprise-grade GitHub Actions workflows:
 
 > [!WARNING]
 > **RESEARCH PROTOTYPE ONLY**: PeerScribe is a clinical coordination research prototype for disaster response and mass casualty incidents. It is not an FDA/CE-certified medical device.
-> - **Zero Autonomous Prescriptions**: The Edge AI module extracts clinical observations from natural speech; it is strictly prohibited from prescribing medications or calculating dosages.
+> - **No autonomous clinical decisions**: speech input only pre-fills an editable note that the responder reviews; no transcript, photo or location is ever generated by the app.
 > - **Deterministic Triage**: All triage classifications are evaluated using deterministic START/JumpSTART rule trees or explicit responder overrides.
-> - **Local Development Environment**: On the local Windows development machine, all 42 automated tests pass with 100% green status; Flutter Android APK compilation is verified via GitHub Actions CI runners equipped with Android SDK and Flutter tooling.
+> - **Verification status**: automated results for v1.2.0 are in `qa-report/regression-results.md`. Hardware-dependent behaviour still requires the two-device field test in `qa-report/bluetooth-field-test.md`.
 
 ---
 

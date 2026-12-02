@@ -1,0 +1,202 @@
+
+> peerscribe@1.1.3 test
+> node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts packages/core-engine/tests/core_engine.test.ts packages/platform-adapters/tests/ble_mesh.test.ts packages/backend-service/tests/daemon.test.ts packages/backend-service/tests/manual_issues_regression.test.ts tests/benchmarks/experiments.test.ts tests/field_drill/multi_device_field_drill.test.ts apps/desktop-electron/tests/desktop.test.cjs
+
+(node:16876) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:11948) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+▶ PeerScribe Windows Electron Desktop Engine
+  ✔ validates preload script channel whitelists (4.4461ms)
+  ✔ verifies manifest package.json build configurations (3.4839ms)
+  ▶ P0-2: Personal Profile Vault AES-256-GCM & Key Security
+    ✔ generates, persists, and recovers 256-bit AES master key without hardcoding (54.3566ms)
+    ✔ fails closed in production when safeStorage is unavailable (14.8473ms)
+    ✔ performs roundtrip AES-256-GCM encryption and decryption (37.0516ms)
+    ✔ rejects tampered ciphertext and modified authentication tags (22.6879ms)
+    ✔ rejects decryption when wrong or rotated key is supplied (2.8407ms)
+    ✔ preserves personal profile vault across operational emergency wipes (44.7619ms)
+    ✔ gracefully recovers without crashing when vault file is corrupt (63.2922ms)
+  ✔ P0-2: Personal Profile Vault AES-256-GCM & Key Security (257.1656ms)
+  ▶ P0-1: Peer Pairing, Authentication, and Negative Security Tests
+    ✔ GET /api/v1/sync/info never exposes secrets, tokens, or pairing PIN (168.3377ms)
+    ✔ rejects pairing with invalid pairing PIN (401) (84.1386ms)
+    ✔ successfully pairs with valid PIN and establishes encrypted session via X25519 DH (47.198ms)
+    ✔ proves that a network eavesdropper with full transcript cannot compute session keys or PIN without DH private key (58.0652ms)
+    ✔ enforces lockout after 3 consecutive failed pairing attempts (429) (172.4391ms)
+    ✔ rejects unauthenticated bundle requests (401) (16.1326ms)
+    ✔ rejects unauthenticated ack requests (401) (9.8413ms)
+    ✔ rejects bundle requests missing any of the 5 mandatory security headers (90.427ms)
+    ✔ rejects forged peer identity that does not match session binding (403) (48.2771ms)
+    ✔ rejects malformed JSON payloads (400) (12.1843ms)
+    ✔ rejects oversized request bodies exceeding 2MB (413) (66.6213ms)
+    ✔ detects and rejects replayed request nonces (409) (40.1466ms)
+    ✔ rejects forged ack IDs not transmitted to that peer in that session (20.4874ms)
+  ✔ P0-1: Peer Pairing, Authentication, and Negative Security Tests (1160.8285ms)
+  ▶ P0-3: Strict Durable Event Acknowledgement Invariants
+    ✔ rejects malformed events and does NOT acknowledge them (29.7287ms)
+    ✔ rejects events with invalid timestamp format without acknowledgement (22.8956ms)
+    ✔ rejects events with invalid actor sequence or lamport timestamp (non-positive) (19.4932ms)
+    ✔ rejects events with unsupported schema versions without acknowledgement (77.1197ms)
+    ✔ database failure results in NO successful acknowledgement for affected events (38.8924ms)
+    ✔ acknowledges duplicate events after verifying durable copy without duplicate persistence (19.2532ms)
+    ✔ synchronizes and durably persists PHOTO_ATTACHED events with binary base64 JPEG attachments over authenticated AES-256-GCM session (22.1115ms)
+  ✔ P0-3: Strict Durable Event Acknowledgement Invariants (237.7723ms)
+  ▶ P1-C: Electron Crash-Consistent Persistence Engine
+    ✔ recovers unacknowledged event from immutable log when crash occurs before outbox write (27.7591ms)
+    ✔ repairs missing outbox state when a duplicate is received after incomplete forwarding (19.2891ms)
+    ✔ does not re-enqueue acknowledged events upon restart recovery (51.4882ms)
+  ✔ P1-C: Electron Crash-Consistent Persistence Engine (99.5892ms)
+  ▶ P1-5: DTN Store-and-Forward Multi-Hop Propagation
+    ✔ propagates event from Peer A -> Peer B -> Peer C with intermediate disconnection (98.3633ms)
+  ✔ P1-5: DTN Store-and-Forward Multi-Hop Propagation (98.6562ms)
+✔ PeerScribe Windows Electron Desktop Engine (1867.8409ms)
+(node:13520) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+node:internal/modules/esm/translators:360
+    throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+          ^
+
+Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite
+    at ModuleLoader.builtinStrategy (node:internal/modules/esm/translators:360:11)
+    at #translate (node:internal/modules/esm/loader:433:12)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:480:27) {
+  code: 'ERR_UNKNOWN_BUILTIN_MODULE'
+}
+
+Node.js v23.0.0
+✖ packages\backend-service\tests\daemon.test.ts (1760.4738ms)
+  'test failed'
+
+(node:14936) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+node:internal/modules/esm/translators:360
+    throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+          ^
+
+Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite
+    at ModuleLoader.builtinStrategy (node:internal/modules/esm/translators:360:11)
+    at #translate (node:internal/modules/esm/loader:433:12)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:480:27) {
+  code: 'ERR_UNKNOWN_BUILTIN_MODULE'
+}
+
+Node.js v23.0.0
+✖ packages\backend-service\tests\manual_issues_regression.test.ts (1673.569ms)
+  'test failed'
+
+(node:13164) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+node:internal/modules/esm/translators:360
+    throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+          ^
+
+Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite
+    at ModuleLoader.builtinStrategy (node:internal/modules/esm/translators:360:11)
+    at #translate (node:internal/modules/esm/loader:433:12)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:480:27) {
+  code: 'ERR_UNKNOWN_BUILTIN_MODULE'
+}
+
+Node.js v23.0.0
+✖ packages\core-engine\tests\core_engine.test.ts (1226.0926ms)
+  'test failed'
+
+(node:16772) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+node:internal/modules/esm/translators:360
+    throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+          ^
+
+Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite
+    at ModuleLoader.builtinStrategy (node:internal/modules/esm/translators:360:11)
+    at #translate (node:internal/modules/esm/loader:433:12)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:480:27) {
+  code: 'ERR_UNKNOWN_BUILTIN_MODULE'
+}
+
+Node.js v23.0.0
+✖ packages\platform-adapters\tests\ble_mesh.test.ts (1533.8813ms)
+  'test failed'
+
+(node:12356) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+▶ PeerScribe Shared Protocol Specification
+  ✔ successfully validates all golden sample events from fixture (3.2323ms)
+  ✔ rejects events missing mandatory fields or having invalid schema_version (2.0717ms)
+  ✔ validates a well-formed SyncBundle and rejects corrupted bundles (2.081ms)
+  ✔ deterministically projects patient state from the sample events stream (4.3445ms)
+  ✔ guarantees idempotency and out-of-order commutativity in projection (77.6182ms)
+  ✔ correctly manages concurrent clinical divergence between RED and GREEN without silent overwrite (0.6458ms)
+  ✔ enforces Role-Based Access Control and capability authorization (7.9608ms)
+  ✔ validates and projects PHOTO_ATTACHED events with binary metadata and thumbnails (20.5924ms)
+✔ PeerScribe Shared Protocol Specification (126.3976ms)
+(node:11724) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+node:internal/modules/esm/translators:360
+    throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+          ^
+
+Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite
+    at ModuleLoader.builtinStrategy (node:internal/modules/esm/translators:360:11)
+    at #translate (node:internal/modules/esm/loader:433:12)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:480:27) {
+  code: 'ERR_UNKNOWN_BUILTIN_MODULE'
+}
+
+Node.js v23.0.0
+✖ tests\benchmarks\experiments.test.ts (1588.4885ms)
+  'test failed'
+
+(node:9976) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+node:internal/modules/esm/translators:360
+    throw new ERR_UNKNOWN_BUILTIN_MODULE(url);
+          ^
+
+Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:sqlite
+    at ModuleLoader.builtinStrategy (node:internal/modules/esm/translators:360:11)
+    at #translate (node:internal/modules/esm/loader:433:12)
+    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:480:27) {
+  code: 'ERR_UNKNOWN_BUILTIN_MODULE'
+}
+
+Node.js v23.0.0
+✖ tests\field_drill\multi_device_field_drill.test.ts (1406.7198ms)
+  'test failed'
+
+ℹ tests 47
+ℹ suites 7
+ℹ pass 41
+ℹ fail 6
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4651.7227
+
+✖ failing tests:
+
+test at packages\backend-service\tests\daemon.test.ts:1:1
+✖ packages\backend-service\tests\daemon.test.ts (1760.4738ms)
+  'test failed'
+
+test at packages\backend-service\tests\manual_issues_regression.test.ts:1:1
+✖ packages\backend-service\tests\manual_issues_regression.test.ts (1673.569ms)
+  'test failed'
+
+test at packages\core-engine\tests\core_engine.test.ts:1:1
+✖ packages\core-engine\tests\core_engine.test.ts (1226.0926ms)
+  'test failed'
+
+test at packages\platform-adapters\tests\ble_mesh.test.ts:1:1
+✖ packages\platform-adapters\tests\ble_mesh.test.ts (1533.8813ms)
+  'test failed'
+
+test at tests\benchmarks\experiments.test.ts:1:1
+✖ tests\benchmarks\experiments.test.ts (1588.4885ms)
+  'test failed'
+
+test at tests\field_drill\multi_device_field_drill.test.ts:1:1
+✖ tests\field_drill\multi_device_field_drill.test.ts (1406.7198ms)
+  'test failed'
+EXIT=1

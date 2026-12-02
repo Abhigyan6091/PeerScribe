@@ -6,6 +6,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:peerscribe_mobile/core/storage/database_helper.dart';
 import 'package:peerscribe_mobile/core/sync/lan_sync_service.dart';
 import 'package:peerscribe_mobile/core/protocol/event_model.dart';
+import 'package:peerscribe_mobile/core/protocol/event_signing.dart';
+import 'package:peerscribe_mobile/core/identity/node_identity.dart';
 
 /// Test Harness controlling the actual Electron / Node.js LanSyncService process
 /// connected via IPC to a live TacticalStorageEngine instance.
@@ -412,19 +414,21 @@ void main() {
     test('DTN Store-and-Forward: Multi-hop propagation (Dart A -> Node B -> Dart C) through intermediate restart', () async {
       final multiHopEventId = 'evt_multi_hop_${DateTime.now().millisecondsSinceEpoch}';
 
-      // 1. Peer A (Dart) creates an event
-      final eventA = PeerScribeEvent(
+      // 1. Peer A (Dart) creates an event. v1.2: relayed events must carry their author's
+      // Ed25519 signature — Peer C rejects unsigned events relayed by a third party (PS-011).
+      await NodeIdentity().init(store: InMemoryIdentityKeyStore());
+      final eventA = await EventSigner.sign(PeerScribeEvent(
         schemaVersion: 1,
         eventId: multiHopEventId,
         operationId: 'OP_CROSS_PLATFORM_TEST',
         entityId: 'pt_multihop_001',
         eventType: 'PATIENT_CREATED',
-        actorId: 'node_mobile_flutter',
+        actorId: NodeIdentity().nodeId,
         actorSequence: 1,
         lamportTimestamp: 1,
         occurredAtUtc: '2026-10-25T14:15:00.000Z',
         payload: {'sector': 'TRIAGE-HOT-ZONE'},
-      );
+      ));
       await dbHelper.insertEvent(eventA);
 
       // 2. Peer A syncs with Intermediary Peer B (Node)

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math';
-import 'gps_service.dart';
 
 /// Great-Circle distance between two coordinates in meters (Haversine formula).
 double calculateDistanceMeters(double lat1, double lon1, double lat2, double lon2) {
@@ -216,70 +215,39 @@ class MobilityParticleFilter {
   }
 }
 
-/// Service managing continuous on-device particle filter simulation in the background.
+/// Search-area estimate for a casualty from their last REAL recorded location (PS-022).
+///
+/// Inputs come only from a LOCATION_OBSERVED record: the fix position, its reported accuracy
+/// (initial dispersion) and the real time elapsed since the fix. The motion model (injured
+/// person walking 0.2-1.0 m/s with random heading changes) is an assumption shown in the UI.
+/// The 50/75/90 % radii are percentiles of particle distance from the weighted centre.
 class ParticleFilterService {
   static final ParticleFilterService _instance = ParticleFilterService._internal();
   factory ParticleFilterService() => _instance;
   ParticleFilterService._internal();
 
-  MobilityParticleFilter? _filter;
-  Timer? _ticker;
-  StreamSubscription? _gpsSubscription;
+  static const Duration maxPropagation = Duration(hours: 6);
 
-  final StreamController<SearchAreaEstimates> _estimatesController =
-      StreamController<SearchAreaEstimates>.broadcast();
-
-  Stream<SearchAreaEstimates> get estimatesStream => _estimatesController.stream;
-  SearchAreaEstimates? _lastEstimates;
-  SearchAreaEstimates? get lastEstimates => _lastEstimates;
-  bool get isRunning => _ticker != null && _ticker!.isActive;
-
-  /// Start or reset the live background particle filter simulation.
-  void startSimulation({
-    double lkpLat = 27.7172,
-    double lkpLon = 85.3240,
+  SearchAreaEstimates estimateFromLastKnown({
+    required double latitude,
+    required double longitude,
+    required double accuracyMeters,
+    required Duration elapsed,
     int numParticles = 500,
+    double stepSeconds = 30,
   }) {
-    stopSimulation();
-
-    _filter = MobilityParticleFilter(
-      lkpLat: lkpLat,
-      lkpLon: lkpLon,
+    final filter = MobilityParticleFilter(
+      lkpLat: latitude,
+      lkpLon: longitude,
       numParticles: numParticles,
-      initialDispersionMeters: 45.0,
+      initialDispersionMeters: accuracyMeters.isFinite && accuracyMeters > 0 ? accuracyMeters : 50.0,
     );
-
-    // Initial broadcast
-    _lastEstimates = _filter!.estimateSearchContours();
-    _estimatesController.add(_lastEstimates!);
-
-    // Continuous 1-second background propagation loop
-    _ticker = Timer.periodic(const Duration(milliseconds: 1000), (_) {
-      if (_filter == null) return;
-      _filter!.propagate(1.0);
-      _lastEstimates = _filter!.estimateSearchContours();
-      _estimatesController.add(_lastEstimates!);
-    });
-
-    // Automatically bind to GPS fixes as sightings
-    _gpsSubscription?.cancel();
-    _gpsSubscription = GpsService().locationStream.listen((coords) {
-      observeSighting(coords.latitude, coords.longitude, accuracyMeters: coords.accuracyMeters);
-    });
-  }
-
-  /// Ingest an opportunistic radio or physical sighting to contract search uncertainty.
-  void observeSighting(double sightingLat, double sightingLon, {double accuracyMeters = 35.0}) {
-    if (_filter == null) return;
-    _filter!.observeSighting(sightingLat, sightingLon, accuracyMeters: accuracyMeters);
-    _lastEstimates = _filter!.estimateSearchContours();
-    _estimatesController.add(_lastEstimates!);
-  }
-
-  void stopSimulation() {
-    _ticker?.cancel();
-    _ticker = null;
-    _gpsSubscription?.cancel();
-    _gpsSubscription = null;
+    var remaining = elapsed > maxPropagation ? maxPropagation.inSeconds : max(0, elapsed.inSeconds);
+    while (remaining > 0) {
+      final dt = min(stepSeconds, remaining.toDouble());
+      filter.propagate(dt);
+      remaining -= dt.toInt();
+    }
+    return filter.estimateSearchContours();
   }
 }

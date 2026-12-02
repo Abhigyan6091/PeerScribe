@@ -1,0 +1,96 @@
+Resolving dependencies...
+Downloading packages...
+  clock 1.1.2 (1.1.3 available)
+  code_assets 1.2.1 (2.2.0 available)
+  flutter_lints 3.0.2 (6.0.0 available)
+  flutter_secure_storage 9.2.4 (11.2.0 available)
+  flutter_secure_storage_linux 1.2.3 (3.0.3 available)
+  flutter_secure_storage_macos 3.1.3 (4.0.0 available)
+  flutter_secure_storage_platform_interface 1.1.2 (2.1.1 available)
+  flutter_secure_storage_web 1.2.1 (2.1.1 available)
+  flutter_secure_storage_windows 3.1.2 (4.2.2 available)
+  hooks 2.0.2 (2.2.0 available)
+  intl 0.19.0 (0.20.3 available)
+  jni 1.1.2 (1.2.1 available)
+  jni_flutter 1.0.4+1 (1.1.0 available)
+  js 0.6.7 (0.7.2 available)
+  lints 3.0.0 (6.1.0 available)
+  matcher 0.12.19 (0.12.20 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  meta 1.18.0 (1.19.0 available)
+  objective_c 9.5.0 (9.6.4 available)
+  record_use 0.6.0 (1.1.1 available)
+  shared_preferences_android 2.5.4 (2.5.5 available)
+  shared_preferences_foundation 2.5.7 (2.6.2 available)
+  sqflite_common_ffi 2.3.5 (2.4.7 available)
+  sqlite3 2.4.5 (3.9.2 available)
+  stack_trace 1.12.1 (1.12.2 available)
+  test_api 0.7.11 (0.7.15 available)
+  vector_math 2.2.0 (2.4.4 available)
+  web 0.5.1 (1.1.2 available)
+  web_socket_channel 2.4.5 (3.0.3 available)
+  win32 5.15.0 (6.4.0 available)
+Got dependencies!
+30 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+00:00 +0: loading <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart
+00:00 +0: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/delta_update_test.dart: PeerScribe Mobile Delta Updates Tests verifies initial version baseline is v1.0 (1.0.0)
+00:00 +1: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/delta_update_test.dart: PeerScribe Mobile Delta Updates Tests correctly evaluates semantic delta version ordering
+00:00 +2: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/delta_update_test.dart: PeerScribe Mobile Delta Updates Tests checks for delta updates across local mesh peer
+00:00 +3: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: (setUpAll)
+00:00 +3: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Dart-created events are received and persisted by Electron with AES-256-GCM in transit
+[MdnsDiscovery] Automatic peer discovery active for service _peerscribe._tcp.local
+00:00 +4: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Electron-initiated sync: Electron synchronizes to Dart and Dart persists to SQLite
+00:01 +5: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Duplicate events are suppressed and not inserted twice into SQLite
+00:01 +6: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Duplicate events are suppressed and not inserted twice into SQLite
+00:01 +7: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/event_model_test.dart: PeerScribe Flutter Dart Event Model Tests validates VectorClock causal ordering and concurrency
+00:01 +8: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Concurrent RED vs GREEN triage assessments produce a visible divergence flag
+00:01 +9: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Concurrent RED vs GREEN triage assessments produce a visible divergence flag
+00:01 +10: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Concurrent RED vs GREEN triage assessments produce a visible divergence flag
+00:01 +11: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Concurrent RED vs GREEN triage assessments produce a visible divergence flag
+00:01 +12: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Concurrent RED vs GREEN triage assessments produce a visible divergence flag
+00:01 +13: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Security: Anti-forgery rejects arbitrary unverified acknowledgement IDs
+00:01 +14: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Security: Replayed request nonce is rejected with HTTP 409 Conflict
+00:01 +15: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Durability: Node restart recovery preserves unacknowledged events in outbox
+00:01 +16: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) DTN Store-and-Forward: Multi-hop propagation (Dart A -> Node B -> Dart C) through intermediate restart
+00:02 +17: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Restarting client does not lose persisted events or queued outbox entries
+00:02 +18: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +19: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +20: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +21: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +22: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +23: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +24: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +25: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +26: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +27: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Failed synchronization does not drop events from outbox
+00:04 +28: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/hardware_services_test.dart: Camera / Photo Capture & Binary Image Sync Tests CameraPhotoService generates valid standard JPEG binary image buffers with JFIF markers
+00:04 +29: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/cross_platform_lan_sync_test.dart: P1-4: Cross-Platform Integration Tests (Dart <-> Electron) Malformed events are rejected without false acknowledgements
+00:04 +30: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/hardware_services_test.dart: Camera / Photo Capture & Binary Image Sync Tests CameraPhotoService attaches photo event durably into SQLite WAL and projects correctly
+Shell: Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.
+00:06 +31: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/lan_sync_info_test.dart: DatabaseHelper.getOutboxCount returns 0 initially and increments with events
+[MdnsDiscovery] Automatic peer discovery active for service _peerscribe._tcp.local
+00:11 +32: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 1 & 2: create an event and persist it durably to SQLite
+00:11 +33: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 1 & 2: create an event and persist it durably to SQLite
+00:11 +34: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 1 & 2: create an event and persist it durably to SQLite
+00:11 +35: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 1 & 2: create an event and persist it durably to SQLite
+00:11 +36: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 1 & 2: create an event and persist it durably to SQLite
+00:11 +37: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 1 & 2: create an event and persist it durably to SQLite
+Shell: Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.
+00:11 +38: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 3 & 4: close and reopen database, verify event remains in SQLite disk storage
+00:12 +39: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 5: verify outbox survives database close and restart
+00:12 +40: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 6: verify duplicate event insertion is rejected (idempotency)
+00:12 +41: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 7: verify an unsuccessful network attempt does not delete queued events
+00:12 +42: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests 8: verify personal profile data is separate from operational data
+00:12 +43: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests PersonalVaultStore: default profile is unconfigured and does not contain fabricated data
+00:13 +44: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +45: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +46: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +47: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +48: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +49: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +50: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-2: AES-256-GCM Personal Vault roundtrip, tampering rejection, wrong key, and restart persistence
+00:13 +51: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P1-D: VaultKeyStorage failure handling fails closed without exposing raw keys
+00:13 +52: <home>/Downloads/project csd-proj/PeerScribe/apps/android-flutter/test/persistence_test.dart: P0: Android Durable SQLite Persistence Tests P0-B: Duplicate event insertion preserves single durable copy and handles transactions
+00:13 +53: All tests passed!
+EXIT=0

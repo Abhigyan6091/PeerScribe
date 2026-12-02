@@ -135,7 +135,7 @@ jobs:
       - name: Setup Flutter SDK
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
+          flutter-version: '3.44.6'
           channel: 'stable'
           cache: true
 
@@ -146,7 +146,7 @@ jobs:
       - name: Analyze Flutter Source Code
         working-directory: apps/android-flutter
         run: |
-          dart analyze --no-fatal-warnings > analyze_output.txt 2>&1 || {
+          flutter analyze --no-fatal-infos > analyze_output.txt 2>&1 || {
             while IFS= read -r line; do
               if [ -n "$line" ]; then
                 echo "::error title=Dart Analysis::$line"
@@ -168,6 +168,27 @@ jobs:
           echo "=== Flutter & Integration Test Execution Verification ==="
           grep -E "(\+[0-9]+.*:.*|All tests passed!)" flutter_test.log | tail -n 25
 
+      - name: Configure Release Signing (only when secrets are present)
+        working-directory: apps/android-flutter/android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "No signing secrets: the release APK will be UNSIGNED (not installable, verification only)."
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          } > key.properties
+
       - name: Build Android Release APK (AOT Mode Verification)
         working-directory: apps/android-flutter
         run: flutter build apk --release --no-tree-shake-icons
@@ -180,6 +201,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts-android
+          VER=$(grep -E '^version:' apps/android-flutter/pubspec.yaml | sed -E 's/version: *([0-9.]+).*//')
           RELEASE_APK="apps/android-flutter/build/app/outputs/flutter-apk/app-release.apk"
           DEBUG_APK="apps/android-flutter/build/app/outputs/flutter-apk/app-debug.apk"
 
@@ -187,14 +209,14 @@ jobs:
             echo "::error::Release APK build verification failed: $RELEASE_APK is missing or zero-sized."
             exit 1
           fi
-          # Unsigned release verification build: clearly distinguished from distributable signed release
-          cp "$RELEASE_APK" artifacts-android/PeerScribe-Android-Release-Unsigned-v1.0.0.apk
+          # Signed only when signing secrets are configured; otherwise an unsigned verification build.
+          cp "$RELEASE_APK" artifacts-android/PeerScribe-Android-Release-v${VER}.apk
 
           if [ ! -f "$DEBUG_APK" ] || [ ! -s "$DEBUG_APK" ]; then
             echo "::error::Debug APK build verification failed: $DEBUG_APK is missing or zero-sized."
             exit 1
           fi
-          cp "$DEBUG_APK" artifacts-android/PeerScribe-Android-Debug-v1.0.0.apk
+          cp "$DEBUG_APK" artifacts-android/PeerScribe-Android-Debug-v${VER}.apk
 
           echo "Verified Staged Android Artifacts:"
           ls -lh artifacts-android/

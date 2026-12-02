@@ -1,0 +1,58 @@
+
+> peerscribe@1.1.3 test:electron
+> node --test apps/desktop-electron/tests/desktop.test.cjs
+
+▶ PeerScribe Windows Electron Desktop Engine
+  ✔ validates preload script channel whitelists (1.7949ms)
+  ✔ verifies manifest package.json build configurations (0.9436ms)
+  ▶ P0-2: Personal Profile Vault AES-256-GCM & Key Security
+    ✔ generates, persists, and recovers 256-bit AES master key without hardcoding (33.3958ms)
+    ✔ fails closed in production when safeStorage is unavailable (2.7582ms)
+    ✔ performs roundtrip AES-256-GCM encryption and decryption (10.9441ms)
+    ✔ rejects tampered ciphertext and modified authentication tags (4.4854ms)
+    ✔ rejects decryption when wrong or rotated key is supplied (1.8083ms)
+    ✔ preserves personal profile vault across operational emergency wipes (7.8824ms)
+    ✔ gracefully recovers without crashing when vault file is corrupt (4.4263ms)
+  ✔ P0-2: Personal Profile Vault AES-256-GCM & Key Security (66.8946ms)
+  ▶ P0-1: Peer Pairing, Authentication, and Negative Security Tests
+    ✔ GET /api/v1/sync/info never exposes secrets, tokens, or pairing PIN (55.3682ms)
+    ✔ rejects pairing with invalid pairing PIN (401) (252.2465ms)
+    ✔ successfully pairs with valid PIN and establishes encrypted session via X25519 DH (24.3617ms)
+    ✔ proves that a network eavesdropper with full transcript cannot compute session keys or PIN without DH private key (18.7457ms)
+    ✔ enforces lockout after 3 consecutive failed pairing attempts (429) (86.5181ms)
+    ✔ rejects unauthenticated bundle requests (401) (2.0077ms)
+    ✔ rejects unauthenticated ack requests (401) (12.0075ms)
+    ✔ rejects bundle requests missing any of the 5 mandatory security headers (23.994ms)
+    ✔ rejects forged peer identity that does not match session binding (403) (14.0127ms)
+    ✔ rejects malformed JSON payloads (400) (1.9177ms)
+    ✔ rejects oversized request bodies exceeding 2MB (413) (46.7436ms)
+    ✔ detects and rejects replayed request nonces (409) (46.7965ms)
+    ✔ rejects forged ack IDs not transmitted to that peer in that session (17.1569ms)
+  ✔ P0-1: Peer Pairing, Authentication, and Negative Security Tests (677.6208ms)
+  ▶ P0-3: Strict Durable Event Acknowledgement Invariants
+    ✔ rejects malformed events and does NOT acknowledge them (268.4818ms)
+    ✔ rejects events with invalid timestamp format without acknowledgement (80.4177ms)
+    ✔ rejects events with invalid actor sequence or lamport timestamp (non-positive) (7.9866ms)
+    ✔ rejects events with unsupported schema versions without acknowledgement (17.2484ms)
+    ✔ database failure results in NO successful acknowledgement for affected events (26.4988ms)
+    ✔ acknowledges duplicate events after verifying durable copy without duplicate persistence (11.3847ms)
+    ✔ synchronizes and durably persists PHOTO_ATTACHED events with binary base64 JPEG attachments over authenticated AES-256-GCM session (9.3024ms)
+  ✔ P0-3: Strict Durable Event Acknowledgement Invariants (442.2861ms)
+  ▶ P1-C: Electron Crash-Consistent Persistence Engine
+    ✔ recovers unacknowledged event from immutable log when crash occurs before outbox write (205.7397ms)
+    ✔ repairs missing outbox state when a duplicate is received after incomplete forwarding (145.2522ms)
+    ✔ does not re-enqueue acknowledged events upon restart recovery (68.6877ms)
+  ✔ P1-C: Electron Crash-Consistent Persistence Engine (427.1627ms)
+  ▶ P1-5: DTN Store-and-Forward Multi-Hop Propagation
+    ✔ propagates event from Peer A -> Peer B -> Peer C with intermediate disconnection (20.289ms)
+  ✔ P1-5: DTN Store-and-Forward Multi-Hop Propagation (20.5122ms)
+✔ PeerScribe Windows Electron Desktop Engine (1639.0304ms)
+ℹ tests 33
+ℹ suites 6
+ℹ pass 33
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1814.8723
+EXIT=0

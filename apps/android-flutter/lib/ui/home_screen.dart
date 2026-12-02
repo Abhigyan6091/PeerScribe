@@ -1,785 +1,435 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:uuid/uuid.dart';
-import 'package:peerscribe_mobile/core/protocol/event_model.dart';
-import 'package:peerscribe_mobile/core/storage/database_helper.dart';
-import 'package:peerscribe_mobile/core/sync/sync_manager.dart';
-import 'package:peerscribe_mobile/core/sync/lan_sync_service.dart';
-import 'package:peerscribe_mobile/core/sync/mdns_discovery_service.dart';
-import 'package:peerscribe_mobile/core/sync/ble_mesh_service.dart';
-import 'package:peerscribe_mobile/core/sync/delta_update_manager.dart';
-import 'package:peerscribe_mobile/core/clinical/patient_projection.dart';
-import 'theme.dart';
+
+import '../core/clinical/patient_projection.dart';
+import '../core/clinical/patient_repository.dart';
+import '../core/identity/node_identity.dart';
+import '../core/protocol/event_factory.dart';
+import '../core/protocol/event_model.dart';
+import '../core/protocol/roles.dart';
+import '../core/settings/app_settings.dart';
+import '../core/storage/database_helper.dart';
+import '../core/sync/lan_sync_service.dart';
+import '../core/sync/network_controller.dart';
+import '../core/sync/sync_manager.dart';
 import 'casualty_dossier.dart';
-import 'package:peerscribe_mobile/core/location/gps_service.dart';
+import 'database_sync_screen.dart';
+import 'peers_screen.dart';
+import 'settings_screen.dart';
+import 'theme.dart';
+import 'widgets/format.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({Key? key}) : super(key: key);
+  const HomeScreen({super.key});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
-  String _currentMode = 'FIELD'; // DORMANT | FIELD | EMERGENCY
-  ResponderRole _currentRole = ResponderRole.medicalResponder;
   final DatabaseHelper _db = DatabaseHelper();
-  final SyncManager _sync = SyncManager();
+  final PatientRepository _repo = PatientRepository();
+  final TextEditingController _search = TextEditingController();
+  final List<StreamSubscription> _subs = [];
 
   Map<String, dynamic> _operation = {};
   List<ProjectedPatient> _patients = [];
   int _outboxCount = 0;
-  int _unresolvedDivergencesCount = 0;
-  List<String> _localIps = [];
+  Set<String> _outboxIds = {};
+  int _authorizedPeers = 0;
   bool _isLoading = true;
+  bool _creating = false;
+  String? _loadError;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initServices();
+    _subs.add(SyncManager().syncStatusStream.listen((_) => _refresh()));
+    _subs.add(LanSyncService().peersChanged.listen((_) => _refresh()));
+    _refresh();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _search.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      LanSyncService().ensureServerRunning().then((_) {
-        if (mounted) _refreshState();
+      NetworkController().applyMode().then((_) => _refresh());
+    }
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final op = await _db.getActiveOperation();
+      final patients = await _repo.loadAll();
+      final outbox = await _db.getOutboxCount();
+      final outboxIds = await _db.getOutboxEventIds();
+      final peers = await _db.getPeers(includeRevoked: false);
+      if (!mounted) return;
+      setState(() {
+        _operation = op;
+        _patients = patients;
+        _outboxCount = outbox;
+        _outboxIds = outboxIds;
+        _authorizedPeers = peers.length;
+        _isLoading = false;
+        _loadError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _loadError = 'Could not read local records (${e.runtimeType}).';
       });
     }
   }
 
-  Future<void> _initServices() async {
-    await LanSyncService().startServer();
-    if (mounted) {
-      await _refreshState();
-    }
-  }
-
-  Future<void> _refreshState() async {
-    final op = await _db.getActiveOperation();
-    final events = await _db.getAllEvents();
-    final outboxCount = await _db.getOutboxCount();
-    final localIps = await LanSyncService().getLocalIpAddresses();
-
-    // Group events by patient entityId
-    final Map<String, List<PeerScribeEvent>> grouped = {};
-    for (final e in events) {
-      grouped.putIfAbsent(e.entityId, () => []).add(e);
-    }
-
-    final patients = <ProjectedPatient>[];
-    int divCount = 0;
-    for (final entry in grouped.entries) {
-      final p = ProjectedPatient.project(entry.value);
-      if (p != null) {
-        patients.add(p);
-        divCount += p.divergenceFlags.where((f) => f['resolved'] != true).length;
-      }
-    }
-
-    setState(() {
-      _operation = op;
-      _patients = patients;
-      _outboxCount = outboxCount;
-      _localIps = localIps;
-      _unresolvedDivergencesCount = divCount;
-      _isLoading = false;
-    });
-  }
-
   Future<void> _createNewPatient() async {
-    final allEvents = await _db.getAllEvents();
-    final newId = 'pt_${const Uuid().v4()}';
-    final ephemeralTag = 'TAG-${1000 + (allEvents.length * 37) % 9000}';
-
-    final event = PeerScribeEvent(
-      eventId: 'evt_${const Uuid().v4()}',
-      operationId: _operation['operation_id']?.toString() ?? 'OP_TACTICAL',
-      entityId: newId,
-      eventType: 'PATIENT_CREATED',
-      actorId: 'node_mobile_flutter',
-      actorSequence: allEvents.length + 1,
-      lamportTimestamp: allEvents.length + 1,
-      occurredAtUtc: DateTime.now().toUtc().toIso8601String(),
-      payload: {
-        'ephemeral_id': ephemeralTag,
-        'sector_geohash': 'u15ek200',
-      },
-    );
-
-    await _db.insertEvent(event);
-    await _refreshState();
-
-    if (mounted) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => CasualtyDossierScreen(patientId: newId)),
-      ).then((_) => _refreshState());
-    }
-  }
-
-  Future<void> _triggerLanSync() async {
-    if (_currentMode == 'DORMANT') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Networking disabled in DORMANT Mode.')),
-      );
-      return;
-    }
-
-    final hostController = TextEditingController(text: '10.50.47.100:4323');
-    final pinController = TextEditingController();
-    bool isSyncing = false;
-    String? syncStatusMessage;
-    bool? syncSuccess;
-
-    // Trigger immediate mDNS & BLE scan
-    MdnsDiscoveryService().queryPeers();
-    BleMeshService().startScanning();
-
+    if (_creating) return;
+    setState(() => _creating = true);
     try {
-      await showDialog(
-        context: context,
-        builder: (dialogCtx) {
-          return StatefulBuilder(
-            builder: (context, setDialogState) {
-              final discovered = MdnsDiscoveryService().discoveredPeers;
-
-              return AlertDialog(
-                backgroundColor: TacticalTheme.surface,
-                title: Row(
-                  children: const [
-                    Icon(Icons.wifi_tethering, color: TacticalTheme.primary),
-                    SizedBox(width: 8),
-                    Text('TACTICAL MESH & P2P SYNC', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                content: SizedBox(
-                  width: double.maxFinite,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Local Node Identity Box
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: TacticalTheme.background,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.white12),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    'Node: ${LanSyncService().nodeId}',
-                                    style: const TextStyle(color: TacticalTheme.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
-                                  ),
-                                  Text(
-                                    'Port: ${LanSyncService().port}',
-                                    style: const TextStyle(color: TacticalTheme.primary, fontSize: 11, fontWeight: FontWeight.bold),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                'Local IPv4: ${_localIps.isNotEmpty ? _localIps.join(", ") : "127.0.0.1"}',
-                                style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 11),
-                              ),
-                              const SizedBox(height: 3),
-                              Row(
-                                children: [
-                                  const Text('This Device PIN: ', style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11)),
-                                  SelectableText(
-                                    LanSyncService().pairingPin,
-                                    style: const TextStyle(color: TacticalTheme.triageGreen, fontSize: 12, fontWeight: FontWeight.bold),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-
-                        // Discovered Nearby Peers (mDNS & BLE)
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text(
-                              'DISCOVERED PEERS (mDNS / BLE)',
-                              style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11, fontWeight: FontWeight.bold),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.refresh, size: 16, color: TacticalTheme.primary),
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              tooltip: 'Refresh Discovery Scan',
-                              onPressed: () {
-                                MdnsDiscoveryService().queryPeers();
-                                setDialogState(() {});
-                              },
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-
-                        if (discovered.isEmpty)
-                          Container(
-                            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-                            decoration: BoxDecoration(
-                              color: Colors.black26,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: Colors.white10),
-                            ),
-                            child: Row(
-                              children: const [
-                                SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: TacticalTheme.primary)),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Listening for mDNS beacons & BLE responders...',
-                                    style: TextStyle(color: TacticalTheme.textMuted, fontSize: 11, fontStyle: FontStyle.italic),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        else
-                          Column(
-                            children: discovered.map((peer) {
-                              return Card(
-                                color: Colors.white.withOpacity(0.04),
-                                margin: const EdgeInsets.only(bottom: 6),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(4),
-                                  side: BorderSide(color: TacticalTheme.primary.withOpacity(0.3)),
-                                ),
-                                child: ListTile(
-                                  dense: true,
-                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
-                                  leading: Icon(
-                                    peer.medium == 'BLE' ? Icons.bluetooth : Icons.devices,
-                                    color: TacticalTheme.primary,
-                                    size: 20,
-                                  ),
-                                  title: Text(
-                                    '${peer.nodeId} (${peer.medium})',
-                                    style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                                  ),
-                                  subtitle: Text(
-                                    '${peer.ipAddress}:${peer.port} • Role: ${peer.role}',
-                                    style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 10),
-                                  ),
-                                  trailing: ElevatedButton(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: TacticalTheme.primary,
-                                      foregroundColor: Colors.black,
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
-                                      minimumSize: const Size(50, 26),
-                                    ),
-                                    onPressed: () {
-                                      setDialogState(() {
-                                        hostController.text = '${peer.ipAddress}:${peer.port}';
-                                        if (peer.pairingPin != null && peer.pairingPin!.isNotEmpty) {
-                                          pinController.text = peer.pairingPin!;
-                                        }
-                                      });
-                                    },
-                                    child: const Text('SELECT', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-
-                        const SizedBox(height: 12),
-                        const Text(
-                          'CONNECT & PAIR PEER',
-                          style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 6),
-
-                        TextField(
-                          controller: hostController,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            labelText: 'Peer Address (Host:Port or IP)',
-                            hintText: 'e.g. 10.50.47.100:4323',
-                            border: OutlineInputBorder(),
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: pinController,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
-                          decoration: const InputDecoration(
-                            labelText: 'Peer Pairing PIN',
-                            hintText: 'e.g. TACTICAL-XXXXXX',
-                            border: OutlineInputBorder(),
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          ),
-                        ),
-
-                        if (isSyncing) ...[
-                          const SizedBox(height: 14),
-                          const Center(child: CircularProgressIndicator(color: TacticalTheme.primary)),
-                        ],
-
-                        if (syncStatusMessage != null) ...[
-                          const SizedBox(height: 10),
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: (syncSuccess == true ? TacticalTheme.triageGreen : TacticalTheme.triageRed).withOpacity(0.2),
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: syncSuccess == true ? TacticalTheme.triageGreen : TacticalTheme.triageRed),
-                            ),
-                            child: Text(
-                              syncStatusMessage!,
-                              style: TextStyle(
-                                color: syncSuccess == true ? TacticalTheme.triageGreen : TacticalTheme.triageRed,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: isSyncing ? null : () => Navigator.pop(dialogCtx),
-                    child: const Text('CLOSE', style: TextStyle(color: TacticalTheme.textMuted)),
-                  ),
-                  OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: TacticalTheme.primary,
-                      side: const BorderSide(color: TacticalTheme.primary),
-                    ),
-                    onPressed: isSyncing ? null : () async {
-                      final host = hostController.text.trim();
-                      final pin = pinController.text.trim();
-                      if (host.isEmpty || pin.isEmpty) {
-                        setDialogState(() {
-                          syncSuccess = false;
-                          syncStatusMessage = 'Both Peer Host and Pairing PIN are required for pairing.';
-                        });
-                        return;
-                      }
-
-                      setDialogState(() {
-                        isSyncing = true;
-                        syncStatusMessage = 'Initiating mutual authenticated pairing with $host...';
-                        syncSuccess = null;
-                      });
-
-                      try {
-                        final creds = await LanSyncService().pairWithPeer(host, pin);
-                        if (mounted) await _refreshState();
-                        if (dialogCtx.mounted) {
-                          setDialogState(() {
-                            isSyncing = false;
-                            syncSuccess = true;
-                            syncStatusMessage = 'Securely Paired with ${creds['serverNodeId']}! HKDF session established.';
-                          });
-                        }
-                      } catch (err) {
-                        if (dialogCtx.mounted) {
-                          setDialogState(() {
-                            isSyncing = false;
-                            syncSuccess = false;
-                            syncStatusMessage = 'Pairing Failed: $err';
-                          });
-                        }
-                      }
-                    },
-                    child: const Text('PAIR DEVICE', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
-                  ),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: TacticalTheme.primary,
-                      foregroundColor: Colors.black,
-                    ),
-                    onPressed: isSyncing ? null : () async {
-                      final host = hostController.text.trim();
-                      final pin = pinController.text.trim();
-                      if (host.isEmpty) {
-                        setDialogState(() {
-                          syncSuccess = false;
-                          syncStatusMessage = 'Peer Host Address is required.';
-                        });
-                        return;
-                      }
-
-                      setDialogState(() {
-                        isSyncing = true;
-                        syncStatusMessage = 'Exchanging encrypted clinical bundle with $host...';
-                        syncSuccess = null;
-                      });
-
-                      final result = await LanSyncService().syncWithPeer(
-                        host,
-                        pairingPin: pin.isNotEmpty ? pin : null,
-                      );
-                      if (mounted) {
-                        await _refreshState();
-                      }
-
-                      if (dialogCtx.mounted) {
-                        setDialogState(() {
-                          isSyncing = false;
-                          syncSuccess = result.success;
-                          if (result.success) {
-                            syncStatusMessage = 'Sync Succeeded: ${result.eventsSent} sent, ${result.eventsReceived} received, ${result.divergencesFlagged} divergences flagged.';
-                          } else {
-                            syncStatusMessage = 'Sync Failed: ${result.errorMessage}';
-                          }
-                        });
-                      }
-                    },
-                    child: const Text('SYNC NOW', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11)),
-                  ),
-                ],
-              );
-            },
-          );
-        },
-      );
+      final id = await _repo.createPatient();
+      await _refresh();
+      if (!mounted) return;
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => CasualtyDossierScreen(patientId: id)));
+      await _refresh();
+    } on EventAuthorizationException catch (e) {
+      _snack(e.message);
+    } catch (e) {
+      _snack('Could not create casualty (${e.runtimeType}).');
     } finally {
-      hostController.dispose();
-      pinController.dispose();
-    }
-    if (mounted) {
-      await _refreshState();
+      if (mounted) setState(() => _creating = false);
     }
   }
 
+  void _snack(String m) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  }
+
+  Future<void> _setMode(DutyMode mode) async {
+    await AppSettings().setMode(mode);
+    await NetworkController().applyMode();
+    if (!mounted) return;
+    setState(() {});
+    _snack(mode == DutyMode.dormant
+        ? 'DORMANT: sync server, discovery and Bluetooth stopped.'
+        : '${mode.name.toUpperCase()} mode: networking active.');
+  }
+
+  /// Responder role, next to the duty mode: together they decide what this phone may do
+  /// (role -> which records can be written; DORMANT -> no networking at all).
   Widget _buildRoleBadge() {
+    final role = AppSettings().role;
     return PopupMenuButton<ResponderRole>(
-      initialValue: _currentRole,
-      tooltip: 'Switch Responder Role',
-      onSelected: (role) {
-        setState(() => _currentRole = role);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Switched to ${role.name} Role')),
-        );
+      key: const Key('role_badge'),
+      tooltip: 'Responder role',
+      onSelected: (r) async {
+        await AppSettings().setRole(r);
+        if (!mounted) return;
+        setState(() {});
+        _snack('Role: ${roleLabel(r)} - ${_roleSummary(r)}');
       },
-      itemBuilder: (context) => ResponderRole.values.map((role) {
-        return PopupMenuItem(
-          value: role,
-          child: Text(role.name.replaceAll('_', ' ')),
-        );
-      }).toList(),
+      itemBuilder: (_) => [
+        for (final r in ResponderRole.values)
+          PopupMenuItem(
+            value: r,
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(roleLabel(r)),
+              subtitle: Text(_roleSummary(r), style: const TextStyle(fontSize: 11)),
+            ),
+          ),
+      ],
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-          color: TacticalTheme.primary.withOpacity(0.15),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: TacticalTheme.primary, width: 1),
+          color: TacticalTheme.primary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: TacticalTheme.primary),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.badge, size: 14, color: TacticalTheme.primary),
-            const SizedBox(width: 4),
-            Text(
-              _currentRole.name.replaceAll('_', ' '),
-              style: const TextStyle(color: TacticalTheme.primary, fontSize: 10, fontWeight: FontWeight.bold),
-            ),
-          ],
-        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.badge, size: 14, color: TacticalTheme.primary),
+          const SizedBox(width: 4),
+          Text(_roleShort(role), style: const TextStyle(color: TacticalTheme.primary, fontSize: 11, fontWeight: FontWeight.bold)),
+        ]),
       ),
     );
   }
 
-  Widget _buildModeBadge() {
-    Color badgeColor = TacticalTheme.primary;
-    if (_currentMode == 'DORMANT') badgeColor = TacticalTheme.triageUnassessed;
-    if (_currentMode == 'EMERGENCY') badgeColor = TacticalTheme.triageRed;
+  static String _roleShort(ResponderRole r) => switch (r) {
+        ResponderRole.medicalResponder => 'MEDIC',
+        ResponderRole.coordinator => 'COORD',
+        ResponderRole.participant => 'PARTICIPANT',
+        ResponderRole.transport => 'TRANSPORT',
+        ResponderRole.support => 'SUPPORT',
+      };
 
-    return PopupMenuButton<String>(
-      onSelected: (mode) {
-        setState(() => _currentMode = mode);
-        if (mode == 'DORMANT') {
-          GpsService().setOperationalMode(OperationalDutyMode.dormant);
-        } else if (mode == 'FIELD') {
-          GpsService().setOperationalMode(OperationalDutyMode.field);
-        } else if (mode == 'EMERGENCY') {
-          GpsService().setOperationalMode(OperationalDutyMode.emergency);
-        }
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Switched to $mode Mode (GNSS Duty Cycle Updated)')),
-        );
-      },
-      itemBuilder: (context) => [
-        const PopupMenuItem(value: 'FIELD', child: Text('FIELD MODE')),
-        const PopupMenuItem(value: 'EMERGENCY', child: Text('EMERGENCY MODE')),
-        const PopupMenuItem(value: 'DORMANT', child: Text('DORMANT MODE (Radio Silence)')),
+  static String _roleSummary(ResponderRole r) {
+    final caps = roleCapabilities[wireRole(r)] ?? const [];
+    final can = <String>[
+      if (caps.contains('OVERRIDE_TRIAGE')) 'triage',
+      if (caps.contains('ADMINISTER_MEDICATION')) 'medication',
+      if (caps.contains('RECORD_VITALS')) 'vitals',
+      if (caps.contains('RESOLVE_DIVERGENCE')) 'resolve conflicts',
+      'notes',
+    ];
+    return 'can record ${can.join(', ')}';
+  }
+
+  Widget _buildModeBadge() {
+    final mode = AppSettings().mode;
+    final color = mode == DutyMode.dormant
+        ? TacticalTheme.triageUnassessed
+        : mode == DutyMode.emergency
+            ? TacticalTheme.triageRed
+            : TacticalTheme.primary;
+    return PopupMenuButton<DutyMode>(
+      tooltip: 'Duty mode',
+      onSelected: _setMode,
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: DutyMode.field, child: Text('FIELD (networking on)')),
+        PopupMenuItem(value: DutyMode.emergency, child: Text('EMERGENCY (networking on)')),
+        PopupMenuItem(value: DutyMode.dormant, child: Text('DORMANT (all radios off)')),
       ],
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
-          color: badgeColor.withOpacity(0.2),
+          color: color.withValues(alpha: 0.2),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: badgeColor, width: 1),
+          border: Border.all(color: color),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(width: 8, height: 8, decoration: BoxDecoration(color: badgeColor, shape: BoxShape.circle)),
-            const SizedBox(width: 6),
-            Text(_currentMode, style: TextStyle(color: badgeColor, fontSize: 12, fontWeight: FontWeight.bold)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _checkForDeltaUpdates() async {
-    final update = await DeltaUpdateManager().checkForUpdates();
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: TacticalTheme.surface,
-        title: Row(
-          children: const [
-            Icon(Icons.system_update_alt, color: TacticalTheme.primary),
-            SizedBox(width: 8),
-            Text('DELTA UPDATES', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Installed Version: v${update.currentVersion}', style: const TextStyle(color: TacticalTheme.textPrimary, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            Text(update.releaseNotes ?? 'PeerScribe is up-to-date.', style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 13)),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: TacticalTheme.surfaceVariant,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Text(
-                'Delta updates enabled: In-place differential patch application without manual APK reinstallation.',
-                style: TextStyle(color: TacticalTheme.primary, fontSize: 11),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('DISMISS', style: TextStyle(color: TacticalTheme.textMuted)),
-          ),
-        ],
+        child: Text(mode.name.toUpperCase(), style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold)),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final visible = PatientRepository.search(_patients, _search.text);
+    final conflicts = _patients.where((p) => p.hasConflict).length;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('PEERSCRIBE v1.0'),
+        title: const Text('PEERSCRIBE'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.system_update, size: 20, color: TacticalTheme.primary),
-            tooltip: 'Check Delta Updates',
-            onPressed: _checkForDeltaUpdates,
-          ),
           Center(child: _buildRoleBadge()),
-          const SizedBox(width: 8),
-          Padding(
-            padding: const EdgeInsets.only(right: 12.0),
-            child: Center(child: _buildModeBadge()),
+          const SizedBox(width: 6),
+          Center(child: _buildModeBadge()),
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings),
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              await _refresh();
+              if (mounted) setState(() {});
+            },
           ),
         ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
-              onRefresh: _refreshState,
-              child: SingleChildScrollView(
+              onRefresh: _refresh,
+              child: ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Operation Card
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16.0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                const Text('ACTIVE OPERATION', style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 11)),
-                                Text(_operation['status']?.toString() ?? 'ACTIVE', style: const TextStyle(color: TacticalTheme.primary, fontSize: 11, fontWeight: FontWeight.bold)),
-                              ],
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (_loadError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(_loadError!, style: const TextStyle(color: TacticalTheme.triageRed)),
+                    ),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(_operation['name']?.toString() ?? 'Operation',
+                            style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 4),
+                        Text('Role: ${roleLabel(AppSettings().role)}',
+                            style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
+                        const SizedBox(height: 12),
+                        Wrap(spacing: 24, runSpacing: 8, children: [
+                          _metric('Waiting to sync', '$_outboxCount events'),
+                          _metric('Triage conflicts', '$conflicts', warn: conflicts > 0),
+                          _metric('Paired devices', '$_authorizedPeers'),
+                        ]),
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(spacing: 12, runSpacing: 8, children: [
+                    ElevatedButton.icon(
+                      key: const Key('new_casualty'),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: TacticalTheme.primary, foregroundColor: Colors.black),
+                      onPressed: _creating ? null : _createNewPatient,
+                      icon: const Icon(Icons.person_add_alt_1),
+                      label: const Text('NEW CASUALTY', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        await Navigator.push(context, MaterialPageRoute(builder: (_) => const PeersScreen()));
+                        await _refresh();
+                      },
+                      icon: const Icon(Icons.sync),
+                      label: const Text('DEVICES & SYNC', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('database_sync'),
+                      onPressed: () async {
+                        await Navigator.push(context, MaterialPageRoute(builder: (_) => const DatabaseSyncScreen()));
+                        await _refresh();
+                      },
+                      icon: const Icon(Icons.storage),
+                      label: const Text('DATABASE SYNC', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ]),
+                  const SizedBox(height: 16),
+                  TextField(
+                    key: const Key('patient_search'),
+                    controller: _search,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      prefixIcon: const Icon(Icons.search),
+                      hintText: 'Search tag, triage, notes, allergies…',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.clear),
+                              onPressed: () => setState(() => _search.clear()),
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              _operation['name']?.toString() ?? 'Tactical Disaster Mesh',
-                              style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                _buildStatusMetric('Outbox Queue', '$_outboxCount evts'),
-                                _buildStatusMetric('Divergences', '$_unresolvedDivergencesCount unresolved', isWarning: _unresolvedDivergencesCount > 0),
-                                _buildStatusMetric('LAN Peers', '${_sync.connectedPeersCount} reachable'),
-                              ],
-                            ),
-                          ],
-                        ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text('CASUALTIES (${visible.length}${_search.text.isEmpty ? '' : ' of ${_patients.length}'})',
+                      style: const TextStyle(color: TacticalTheme.textSecondary, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  if (visible.isNotEmpty) ..._sections(visible),
+                  if (visible.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(28),
+                      decoration: BoxDecoration(
+                        color: TacticalTheme.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: TacticalTheme.border),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Quick Actions
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: TacticalTheme.primary,
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            onPressed: _createNewPatient,
-                            icon: const Icon(Icons.person_add_alt_1),
-                            label: const Text('NEW CASUALTY', style: TextStyle(fontWeight: FontWeight.bold)),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: TacticalTheme.primary,
-                              side: const BorderSide(color: TacticalTheme.primary),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            onPressed: _triggerLanSync,
-                            icon: const Icon(Icons.sync),
-                            label: const Text('SYNC PEERS', style: TextStyle(fontWeight: FontWeight.bold)),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 20),
-
-                    // Casualties List Header
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('TRIAGED CASUALTIES', style: TextStyle(color: TacticalTheme.textSecondary, fontSize: 13, fontWeight: FontWeight.bold)),
-                        Text('${_patients.length} Registered', style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    if (_patients.isEmpty)
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(32),
-                        decoration: BoxDecoration(
-                          color: TacticalTheme.surface,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: TacticalTheme.border),
-                        ),
-                        child: Column(
-                          children: const [
-                            Icon(Icons.healing_outlined, color: TacticalTheme.textMuted, size: 40),
-                            SizedBox(height: 8),
-                            Text('No casualties recorded yet in this operation.', style: TextStyle(color: TacticalTheme.textMuted, fontSize: 13)),
-                          ],
-                        ),
-                      )
-                    else
-                      ListView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _patients.length,
-                        itemBuilder: (context, idx) {
-                          final p = _patients[idx];
-                          final hasDiv = p.divergenceFlags.any((f) => f['resolved'] != true);
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            child: ListTile(
-                              leading: Container(
-                                width: 14,
-                                height: 14,
-                                decoration: BoxDecoration(
-                                  color: TacticalTheme.getTriageColor(p.activeTriage),
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              title: Row(
-                                children: [
-                                  Text(p.ephemeralId, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                                  if (p.photos.isNotEmpty) ...[
-                                    const SizedBox(width: 6),
-                                    const Icon(Icons.photo_camera, size: 14, color: TacticalTheme.primary),
-                                  ],
-                                  if (hasDiv) ...[
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: TacticalTheme.triageRed.withOpacity(0.2),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: TacticalTheme.triageRed),
-                                      ),
-                                      child: const Text('CONFLICT', style: TextStyle(color: TacticalTheme.triageRed, fontSize: 10, fontWeight: FontWeight.bold)),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              subtitle: Text('Triage: ${p.activeTriage} • Updated: ${p.updatedAtUtc.substring(11, 16)} UTC', style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
-                              trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: TacticalTheme.textMuted),
-                              onTap: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => CasualtyDossierScreen(patientId: p.patientId, currentRole: _currentRole)),
-                                ).then((_) => _refreshState());
-                              },
-                            ),
-                          );
-                        },
+                      child: Text(
+                        _patients.isEmpty ? 'No casualties recorded yet.' : 'No casualty matches "${_search.text}".',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: TacticalTheme.textMuted),
                       ),
-                  ],
-                ),
+                    )
+                ],
               ),
             ),
     );
   }
 
-  Widget _buildStatusMetric(String label, String value, {bool isWarning = false}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(value, style: TextStyle(color: isWarning ? TacticalTheme.triageRed : Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 2),
-        Text(label, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
-      ],
+  /// Splits casualties into: created on this phone and not yet sent / received from other
+  /// phones / created here and already passed on to at least one other phone.
+  List<Widget> _sections(List<ProjectedPatient> list) {
+    final me = NodeIdentity().isInitialized ? NodeIdentity().nodeId : '';
+    final created = <ProjectedPatient>[];
+    final received = <ProjectedPatient>[];
+    final passed = <ProjectedPatient>[];
+    for (final p in list) {
+      if (p.createdBy != me) {
+        received.add(p);
+      } else if (_outboxIds.contains(p.creationEventId)) {
+        created.add(p);
+      } else {
+        passed.add(p);
+      }
+    }
+    Widget header(String title, int n, IconData icon, String hint, Key key) => Padding(
+          key: key,
+          padding: const EdgeInsets.only(top: 12, bottom: 6),
+          child: Row(children: [
+            Icon(icon, size: 16, color: TacticalTheme.primary),
+            const SizedBox(width: 6),
+            Text('$title ($n)', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            const SizedBox(width: 8),
+            Expanded(child: Text(hint, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11))),
+          ]),
+        );
+    Widget empty(String text) => Padding(
+          padding: const EdgeInsets.only(left: 22, bottom: 4),
+          child: Text(text, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
+        );
+    return [
+      header('CREATED HERE', created.length, Icons.edit_note, 'not yet sent to another phone', const Key('section_created')),
+      if (created.isEmpty) empty('None waiting to be sent.') else ...created.map(_patientTile),
+      header('RECEIVED', received.length, Icons.call_received, 'from other phones', const Key('section_received')),
+      if (received.isEmpty) empty('None received yet.') else ...received.map(_patientTile),
+      header('PASSED ON', passed.length, Icons.call_made, 'created here and delivered to another phone', const Key('section_passed')),
+      if (passed.isEmpty) empty('None passed on yet.') else ...passed.map(_patientTile),
+    ];
+  }
+
+  Widget _patientTile(ProjectedPatient p) {
+    final cat = p.activeTriage;
+    final color = TacticalTheme.getTriageColor(cat);
+    final name = p.details['name']?.toString();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: color, width: cat == 'RED' || cat == 'CONFLICT' ? 2 : 1),
+      ),
+      child: ListTile(
+        key: Key('patient_${p.patientId}'),
+        leading: Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
+          child: Icon(TacticalTheme.triageIcon(cat), color: TacticalTheme.onTriage(cat)),
+        ),
+        title: Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Text(p.displayTitle, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          if (p.title != null) Text(p.ephemeralId, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
+          if (name != null) Text(name, style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 12)),
+          if (p.photos.isNotEmpty) const Icon(Icons.photo_camera, size: 14, color: TacticalTheme.primary),
+        ]),
+        subtitle: Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(4)),
+            child: Text(TacticalTheme.triageLabel(cat),
+                style: TextStyle(color: TacticalTheme.onTriage(cat), fontSize: 10, fontWeight: FontWeight.bold)),
+          ),
+          Text('updated ${formatUtcTime(p.updatedAtUtc)} UTC',
+              style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12)),
+        ]),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          await Navigator.push(context, MaterialPageRoute(builder: (_) => CasualtyDossierScreen(patientId: p.patientId)));
+          await _refresh();
+        },
+      ),
     );
   }
+
+  Widget _metric(String label, String value, {bool warn = false}) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(value,
+              style: TextStyle(
+                  color: warn ? TacticalTheme.triageRed : Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+          Text(label, style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
+        ],
+      );
 }

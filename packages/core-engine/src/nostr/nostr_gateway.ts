@@ -199,6 +199,15 @@ export const NOSTR_KIND_MESH_SYNC = 20042; // Ephemeral Encrypted Mesh Sync Bund
 export const NOSTR_KIND_GIFT_WRAP = 1059;  // Private Envelope NIP-59
 
 /**
+ * Keyed, non-reversible area tag (PS-033). Public relays and other observers cannot recover
+ * the geohash; peers holding the operation's shared secret compute the same tag to filter
+ * subscriptions by area.
+ */
+export function blindGeohashTag(sharedSecret: Buffer, geohash: string): string {
+  return crypto.createHmac('sha256', sharedSecret).update(`peerscribe-geo-v1:${geohash}`).digest('hex').slice(0, 32);
+}
+
+/**
  * Package an encrypted CRDT sync bundle into a BitChat-compatible Nostr event.
  * Never transmits unencrypted clinical information to public relays.
  */
@@ -222,7 +231,7 @@ export function createNostrMeshEvent(
   const createdAt = Math.floor(Date.now() / 1000);
 
   const tags = [
-    ['g', geohash],
+    ['pg', blindGeohashTag(sharedSecret, geohash)],
     ['e', opHash],
     ['t', 'peerscribe_mesh_sync'],
     ['experimental', 'true']

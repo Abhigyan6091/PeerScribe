@@ -1,0 +1,77 @@
+Resolving dependencies...
+Downloading packages...
+  clock 1.1.2 (1.1.3 available)
+  code_assets 1.2.1 (2.2.0 available)
+  flutter_lints 3.0.2 (6.0.0 available)
+  flutter_secure_storage 9.2.4 (11.2.0 available)
+  flutter_secure_storage_linux 1.2.3 (3.0.3 available)
+  flutter_secure_storage_macos 3.1.3 (4.0.0 available)
+  flutter_secure_storage_platform_interface 1.1.2 (2.1.1 available)
+  flutter_secure_storage_web 1.2.1 (2.1.1 available)
+  flutter_secure_storage_windows 3.1.2 (4.2.2 available)
+  hooks 2.0.2 (2.2.0 available)
+  intl 0.19.0 (0.20.3 available)
+  jni 1.1.2 (1.2.1 available)
+  jni_flutter 1.0.4+1 (1.1.0 available)
+  js 0.6.7 (0.7.2 available)
+  lints 3.0.0 (6.1.0 available)
+  matcher 0.12.19 (0.12.20 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  meta 1.18.0 (1.19.0 available)
+  objective_c 9.5.0 (9.6.4 available)
+  record_use 0.6.0 (1.1.1 available)
+  shared_preferences_android 2.5.4 (2.5.5 available)
+  shared_preferences_foundation 2.5.7 (2.6.2 available)
+  sqflite_common_ffi 2.3.5 (2.4.7 available)
+  sqlite3 2.4.5 (3.9.2 available)
+  stack_trace 1.12.1 (1.12.2 available)
+  test_api 0.7.11 (0.7.15 available)
+  vector_math 2.2.0 (2.4.4 available)
+  web 0.5.1 (1.1.2 available)
+  web_socket_channel 2.4.5 (3.0.3 available)
+  win32 5.15.0 (6.4.0 available)
+Got dependencies!
+30 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+00:00 +0: loading <home>/Downloads/project csd-proj/PeerScribe/qa-report/probes/audit_probes_test.dart
+00:00 +0: Clinical projection P01 same medic re-triages GREEN -> RED: patient shown as UNASSESSED, no RESOLVE flag
+[PROBE] P01 activeTriage=UNASSESSED label="UNRESOLVED DIVERGENCE (GREEN vs RED)" divergenceFlags=0 (expected activeTriage=RED)
+00:00 +1: Clinical projection P02 after one DIVERGENCE_RESOLVED, later re-triage is ignored forever
+[PROBE] P02 activeTriage=YELLOW after later BLACK triage (expected BLACK or new divergence)
+00:00 +2: Clinical projection P03 observation text written by dossier ("observation" key) is dropped by projection ("text" key)
+[PROBE] P03 notes=[{event_id: evt_probe_9, timestamp: 2026-11-27T10:00:09.000Z, text: }] (expected text "Resp 32, radial pulse absent")
+00:00 +3: START triage P04 non-breathing patient goes straight to BLACK when airway step not offered by UI
+[PROBE] P04 category=BLACK (UI has no "reposition airway" question)
+00:00 +4: START triage P05 UI hard-codes respirationRate=24: RR>30 or <10 can never trigger RED
+[PROBE] P05 category=YELLOW for a patient the UI cannot mark as RR 36
+00:00 +5: Event validation / RBAC P06 photo event role "MEDICALRESPONDER" (from enum.name.toUpperCase()) is rejected by peers
+[PROBE] P06 role=MEDICALRESPONDER errors=[Invalid actor_role: MEDICALRESPONDER]
+00:00 +6: Event validation / RBAC P07 TRIAGE event with no actor_role bypasses RBAC validation entirely
+[PROBE] P07 errors=[] (role-less triage accepted)
+00:00 +7: Event validation / RBAC P18 peer event with date-only occurred_at_utc passes validation, then breaks home-list substring(11,16)
+[PROBE] P18 validate()=[]
+00:00 +8: Event validation / RBAC P08 PARTICIPANT-only device can still emit triage by omitting role (no signature check)
+00:00 +9: Identity P09 casualty tag derives only from local event count -> two phones generate identical tags
+[PROBE] P09 phone A first casualty=TAG-1000, phone B first casualty=TAG-1000
+00:00 +10: Identity P10 LanSyncService default nodeId is a constant shared by every install
+[PROBE] P10 nodeId=node_mobile_flutter
+00:00 +11: AI speech-to-triage P11 "Whisper" returns the same hard-coded transcript for any non-silent audio
+[PROBE] P11 A="Adult casualty, respiratory rate 28 breaths per minute, weak radial pulse, open compound fracture left femur, alert and responsive." conf=0.975
+[PROBE] P11 B="Adult casualty, respiratory rate 28 breaths per minute, weak radial pulse, open compound fracture left femur, alert and responsive." conf=0.975
+00:00 +12: BLE beacon and auto-sync P12 BLE advertisement payload (readable by any nearby GATT client) contains the pairing PIN
+[PROBE] P12 advertised payload={id: node_mobile_flutter, r: medicalResponder, g: u15ek200, p: 4322, ip: 192.168.1.20, pin: TACTICAL-123456}
+00:00 +13: BLE beacon and auto-sync P13 a BLE beacon from an unknown device triggers an automatic outbound pairing attempt to its IP
+[PROBE] P13 rogue server received: [POST /api/v1/sync/pair-init] (no user action taken)
+00:02 +14: mDNS / UDP discovery P14 peer announcing the shared default nodeId is ignored as "self"
+[MdnsDiscovery] Automatic peer discovery active for service _peerscribe._tcp.local
+[PROBE] P14 discovered=[rogue_1795789888664, node_laptop_x] (second phone "node_mobile_flutter" missing)
+00:03 +15: Pairing PIN lifecycle (production defaults, no setPairingPin) (setUpAll)
+00:03 +15: Pairing PIN lifecycle (production defaults, no setPairingPin) P15 the only PIN expires 60 s after the service is created and no UI can issue a new one
+[PROBE] P15 PIN at start="TACTICAL-741249" active=true
+[MdnsDiscovery] Automatic peer discovery active for service _peerscribe._tcp.local
+[PROBE] P15 PIN after 62 s="" active=false
+[PROBE] P15 pairing with the shown PIN after expiry -> HttpException: Handshake init failed with HTTP 401: {"error":"Pairing authorization window is closed or expired. Request a new PIN on the host device."}
+01:05 +16: Pairing PIN lifecycle (production defaults, no setPairingPin) (tearDownAll)
+Shell: Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.Dart Socket ERROR: ../../../flutter/third_party/dart/runtime/bin/socket_win.cc:192: `reusePort` not supported for Windows.
+01:05 +16: All tests passed!
+EXIT=0

@@ -1,0 +1,6 @@
+
+> peerscribe@1.1.3 test
+> node --experimental-strip-types --test packages/protocol/tests/protocol.test.ts packages/core-engine/tests/core_engine.test.ts packages/platform-adapters/tests/ble_mesh.test.ts packages/backend-service/tests/daemon.test.ts packages/backend-service/tests/manual_issues_regression.test.ts tests/benchmarks/experiments.test.ts tests/field_drill/multi_device_field_drill.test.ts apps/desktop-electron/tests/desktop.test.cjs
+
+node: bad option: --experimental-strip-types
+EXIT=9

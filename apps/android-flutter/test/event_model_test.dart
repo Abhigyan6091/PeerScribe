@@ -232,8 +232,11 @@ void main() {
 
       // State 1: DETECTED
       expect(projUnresolved.divergenceState, equals('DETECTED'));
-      // UI policy: MUST NOT imply finalized decision
-      expect(projUnresolved.activeTriage, equals('UNASSESSED'));
+      // UI policy: MUST NOT imply a finalized decision. v1.2 reports the explicit CONFLICT state
+      // (sorted first, highlighted) instead of v1.1's 'UNASSESSED', which displayed a disputed
+      // RED casualty as grey/unassessed. A resolvable flag must exist (PS-004).
+      expect(projUnresolved.activeTriage, equals('CONFLICT'));
+      expect(projUnresolved.divergenceFlags.where((f) => f['resolved'] != true), hasLength(1));
       expect(projUnresolved.triageDisplayLabel, contains('UNRESOLVED DIVERGENCE'));
       expect(projUnresolved.divergentCategories, containsAll(['RED', 'GREEN']));
 
@@ -252,7 +255,7 @@ void main() {
       );
       final projAck = ProjectedPatient.project([...merged, ackEvent]);
       expect(projAck!.divergenceState, equals('ACKNOWLEDGED'));
-      expect(projAck.activeTriage, equals('UNASSESSED'));
+      expect(projAck.activeTriage, equals('CONFLICT'));
 
       // Step 3: Authorized clinician resolution
       final resolveEvent = PeerScribeEvent(

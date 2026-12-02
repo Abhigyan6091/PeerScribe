@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 
 /// Model representing a peer discovered via mDNS or subnet broadcast.
 class DiscoveredPeer {
@@ -13,6 +14,8 @@ class DiscoveredPeer {
   final String? pairingPin;
   final String medium; // 'mDNS' | 'UDP_BROADCAST' | 'BLE'
   final DateTime lastSeen;
+  final String? bleAddress;
+  final int? rssi;
 
   DiscoveredPeer({
     required this.nodeId,
@@ -24,6 +27,8 @@ class DiscoveredPeer {
     this.pairingPin,
     this.medium = 'mDNS',
     required this.lastSeen,
+    this.bleAddress,
+    this.rssi,
   });
 
   String get endpoint => 'http://$ipAddress:$port';
@@ -45,19 +50,25 @@ class DiscoveredPeer {
     return DiscoveredPeer(
       nodeId: json['nodeId']?.toString() ?? 'node_unknown',
       platform: json['platform']?.toString() ?? 'android',
-      ipAddress: (json['ip'] != null && json['ip'].toString().isNotEmpty && json['ip'] != '127.0.0.1')
-          ? json['ip'].toString()
-          : sourceAddress,
+      // The datagram's source address is the one that actually reached us.
+      ipAddress: sourceAddress,
       port: (json['port'] as num?)?.toInt() ?? 4322,
       role: json['role']?.toString() ?? 'medicalResponder',
       requiresPairing: json['requiresPairing'] != false,
-      pairingPin: json['pairingPin']?.toString(),
+      // Any pairing secret in a received announcement is ignored (PS-001).
       medium: medium,
       lastSeen: DateTime.now(),
     );
   }
 }
 
+/// LAN peer discovery over UDP (PS-030).
+///
+/// Note: despite the historical class name this is NOT RFC 6762 mDNS/DNS-SD. It sends small
+/// JSON announcements to 224.0.0.251:5353 and to the subnet broadcast address on port 4325,
+/// which PeerScribe desktop and mobile nodes understand. On Android a Wi-Fi MulticastLock is
+/// acquired while discovery runs, otherwise most devices drop inbound multicast.
+///
 /// Standalone Offline mDNS & Subnet Peer Discovery Service.
 /// Discovers nearby PeerScribe nodes (phone-to-phone and phone-to-laptop) automatically
 /// using RFC 6762 / RFC 6763 mDNS (224.0.0.251:5353) with subnet UDP broadcast fallback.
@@ -71,6 +82,7 @@ class MdnsDiscoveryService {
   static const int mdnsPort = 5353;
   static const int broadcastFallbackPort = 4325;
   static final InternetAddress mdnsMulticastAddress = InternetAddress('224.0.0.251');
+  static const MethodChannel _netChannel = MethodChannel('com.peerscribe.mesh/net');
 
   RawDatagramSocket? _mdnsSocket;
   RawDatagramSocket? _broadcastSocket;
@@ -97,7 +109,7 @@ class MdnsDiscoveryService {
   Future<void> startDiscovery({
     required String localNodeId,
     required int localPort,
-    required String pairingPin,
+    String? pairingPin, // ignored; kept for API compatibility. Never announced.
     String role = 'MEDICAL_RESPONDER',
     List<String>? localIps,
   }) async {
@@ -110,6 +122,10 @@ class MdnsDiscoveryService {
     if (localIps != null && localIps.isNotEmpty) {
       _localIps = localIps;
     }
+
+    try {
+      await _netChannel.invokeMethod('acquireMulticastLock');
+    } catch (_) {}
 
     try {
       // 1. Bind mDNS Multicast Socket (224.0.0.251:5353)
@@ -128,7 +144,7 @@ class MdnsDiscoveryService {
 
         _mdnsSocket?.listen((event) => _handleSocketEvent(_mdnsSocket, 'mDNS'));
       } catch (e) {
-        print('[MdnsDiscovery] Notice: Standard mDNS port $mdnsPort bind unavailable: $e');
+        // Port 5353 may be held by the OS responder; broadcast fallback still works.
       }
 
       // 2. Bind Subnet UDP Broadcast Fallback Socket (port 4325)
@@ -144,7 +160,7 @@ class MdnsDiscoveryService {
 
         _broadcastSocket?.listen((event) => _handleSocketEvent(_broadcastSocket, 'UDP_BROADCAST'));
       } catch (e) {
-        print('[MdnsDiscovery] Notice: Subnet broadcast port $broadcastFallbackPort bind: $e');
+        // Broadcast fallback unavailable on this network; multicast may still work.
       }
 
       // 3. Immediately send discovery query to find existing nodes
@@ -167,9 +183,9 @@ class MdnsDiscoveryService {
         _pruneStalePeers();
       });
 
-      print('[MdnsDiscovery] Automatic peer discovery active for service $mdnsServiceType');
+      
     } catch (err) {
-      print('[MdnsDiscovery] Failed to start discovery engine: $err');
+      // Discovery is best-effort; sync to paired peers still works by address.
     }
   }
 
@@ -197,10 +213,7 @@ class MdnsDiscoveryService {
       if (type == 'PEERSCRIBE_MDNS_ANNOUNCE' || type == 'PEERSCRIBE_DISCOVERY') {
         final sourceIp = datagram.address.address;
         final peer = DiscoveredPeer.fromJson(json, sourceIp, medium: medium);
-
-        // Update registry
-        _discoveredPeers[peer.nodeId] = peer;
-        _peersController.add(discoveredPeers);
+        registerPeer(peer);
       }
     } catch (_) {
       // Ignore malformed or foreign packets on shared ports
@@ -281,8 +294,28 @@ class MdnsDiscoveryService {
 
   /// Injects a peer (e.g. from BLE or manual IP probe).
   void registerPeer(DiscoveredPeer peer) {
-    _discoveredPeers[peer.nodeId] = peer;
+    _discoveredPeers[peer.nodeId] = _merge(_discoveredPeers[peer.nodeId], peer);
     _peersController.add(discoveredPeers);
+  }
+
+  /// Keeps the best-known Wi-Fi address and Bluetooth address when a device is seen over
+  /// several media.
+  static DiscoveredPeer _merge(DiscoveredPeer? old, DiscoveredPeer n) {
+    if (old == null) return n;
+    return DiscoveredPeer(
+      nodeId: n.nodeId,
+      platform: n.platform,
+      ipAddress: n.ipAddress.isNotEmpty ? n.ipAddress : old.ipAddress,
+      port: n.ipAddress.isNotEmpty ? n.port : old.port,
+      role: n.role,
+      requiresPairing: n.requiresPairing,
+      medium: (old.medium != n.medium && old.lastSeen.isAfter(DateTime.now().subtract(const Duration(seconds: 45))))
+          ? 'BLE+WIFI'
+          : n.medium,
+      lastSeen: n.lastSeen,
+      bleAddress: n.bleAddress ?? old.bleAddress,
+      rssi: n.rssi ?? old.rssi,
+    );
   }
 
   Future<void> stop() async {
@@ -299,6 +332,9 @@ class MdnsDiscoveryService {
 
     _mdnsSocket = null;
     _broadcastSocket = null;
+    try {
+      await _netChannel.invokeMethod('releaseMulticastLock');
+    } catch (_) {}
     _discoveredPeers.clear();
     _peersController.add([]);
   }

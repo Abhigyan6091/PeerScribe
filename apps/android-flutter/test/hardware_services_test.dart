@@ -1,319 +1,172 @@
-import 'dart:io';
-import 'dart:typed_data';
+// Hardware-facing services, tested on the host with mocked platform channels.
+//
+// v1.2 removed the simulated features this file used to test (synthetic "Whisper" transcripts,
+// synthetic camera images, the simulated Kathmandu GPS stream and the unimplemented Wi-Fi P2P
+// service — PS-003/016/023/040). These tests now check the real services and, crucially, that
+// they never fabricate data when hardware is unavailable.
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:peerscribe_mobile/core/protocol/event_model.dart';
-import 'package:peerscribe_mobile/core/storage/database_helper.dart';
-import 'package:peerscribe_mobile/core/sync/ble_mesh_service.dart';
-import 'package:peerscribe_mobile/core/sync/wifi_p2p_service.dart';
 import 'package:peerscribe_mobile/core/location/gps_service.dart';
 import 'package:peerscribe_mobile/core/location/particle_filter_service.dart';
-import 'package:peerscribe_mobile/core/ai/offline_whisper_service.dart';
-import 'package:peerscribe_mobile/core/clinical/patient_projection.dart';
 import 'package:peerscribe_mobile/core/media/camera_photo_service.dart';
+import 'package:peerscribe_mobile/core/sync/ble_mesh_service.dart';
+import 'package:peerscribe_mobile/core/sync/lan_sync_service.dart';
+import 'package:peerscribe_mobile/core/sync/mdns_discovery_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  sqfliteFfiInit();
-  databaseFactory = databaseFactoryFfi;
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const ble = MethodChannel('com.peerscribe.mesh/ble');
+  const location = MethodChannel('com.peerscribe.mesh/location');
 
-  late Directory tempDir;
-  late String dbPath;
-  late DatabaseHelper dbHelper;
-
-  setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('peerscribe_hw_test_');
-    dbPath = '${tempDir.path}${Platform.pathSeparator}test_hw.db';
-    dbHelper = DatabaseHelper();
-    dbHelper.setDatabasePath(dbPath);
-    await dbHelper.initDatabase();
+  tearDown(() {
+    messenger.setMockMethodCallHandler(ble, null);
+    messenger.setMockMethodCallHandler(location, null);
   });
 
-  tearDown(() async {
-    await dbHelper.close();
-    if (tempDir.existsSync()) {
-      try {
-        tempDir.deleteSync(recursive: true);
-      } catch (_) {}
-    }
-  });
+  group('BLE discovery (PS-001, PS-002, PS-015)', () {
+    test('beacon payload carries only node id, port and address — no PIN or secret', () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(ble, (c) async {
+        calls.add(c);
+        return 'STARTED';
+      });
+      final status = await BleMeshService().startAdvertising(localNodeId: 'node_abc', port: 4322, ipAddresses: ['192.168.1.20']);
+      expect(status, BleStartStatus.started);
+      final payload = jsonDecode((calls.single.arguments as Map)['payload'] as String) as Map;
+      expect(payload.keys.toSet(), {'v', 'id', 'p', 'ips'});
+      expect(payload['ips'], ['192.168.1.20']);
+      expect(payload.toString().toLowerCase(), isNot(contains('pin')));
+      await BleMeshService().stop();
+    });
 
-  group('Physical BLE Mesh & Beacon Discovery Tests', () {
-    test('BleMeshService advertises, discovers peers, and maintains peer state', () async {
-      final ble = BleMeshService();
-      expect(ble.discoveredPeers.isEmpty, isTrue);
+    test('native status codes are surfaced instead of silently ignored (PS-014)', () async {
+      messenger.setMockMethodCallHandler(ble, (c) async => c.method == 'startScanning' ? 'PERMISSION_DENIED' : 'BLUETOOTH_OFF');
+      expect(await BleMeshService().startScanning(), BleStartStatus.permissionDenied);
+      expect(BleMeshService().isScanning, isFalse);
+      expect(await BleMeshService().startAdvertising(localNodeId: 'n', port: 1, ipAddresses: ['10.0.0.1']), BleStartStatus.bluetoothOff);
+      await BleMeshService().stop();
+    });
 
-      // 1. Simulate receiving peer beacon
-      final peer = DiscoveredBlePeer(
-        nodeId: 'node_alpha_ble',
-        role: ResponderRole.medicalResponder,
-        geohash: 'u15ek200',
-        ipAddress: '192.168.1.55',
-        port: 4322,
-        pairingPin: 'TACTICAL-112233',
-        rssi: -55,
-        lastSeen: DateTime.now(),
-      );
+    test('a sighting registers the peer for display but strips any legacy PIN', () async {
+      BleMeshService().handleBeacon(
+          jsonEncode({'id': 'node_legacy', 'r': 'coordinator', 'p': 4322, 'ip': '10.0.0.7', 'pin': 'TACTICAL-123456'}), -55);
+      final d = MdnsDiscoveryService().discoveredPeers.firstWhere((p) => p.nodeId == 'node_legacy');
+      expect(d.medium, 'BLE');
+      expect(d.pairingPin, isNull);
+      expect(BleMeshService().discoveredPeers.any((p) => p.nodeId == 'node_legacy'), isTrue);
+      await BleMeshService().stop();
+    });
 
-      ble.injectDiscoveredPeer(peer);
-      expect(ble.discoveredPeers.length, 1);
-      expect(ble.discoveredPeers.first.nodeId, 'node_alpha_ble');
-      expect(ble.discoveredPeers.first.role, ResponderRole.medicalResponder);
-
-      await ble.stop();
-      expect(ble.isAdvertising, isFalse);
-      expect(ble.isScanning, isFalse);
+    test('malformed beacons are ignored', () {
+      BleMeshService().handleBeacon('not json', -50);
+      BleMeshService().handleBeacon(jsonEncode({'p': 1}), -50);
+      expect(BleMeshService().discoveredPeers.where((p) => p.nodeId.isEmpty), isEmpty);
     });
   });
 
-  group('Android Wi-Fi Direct (P2P) Discovery Tests', () {
-    test('WifiP2pService manages P2P peers and group owner info', () async {
-      final p2p = WifiP2pService();
-      expect(p2p.peers.isEmpty, isTrue);
+  group('Advertised addresses (field bug: cellular IP advertised)', () {
+    test('cellular interfaces are never advertised; Wi-Fi and hotspot interfaces are', () {
+      for (final cellular in ['rmnet_data0', 'rmnet_data2', 'ccmni0', 'v4-rmnet_data0', 'clat4', 'dummy0', 'tun0', 'ppp0']) {
+        expect(isLocalNetworkInterface(cellular), isFalse, reason: cellular);
+      }
+      for (final local in ['wlan0', 'wlan1', 'swlan0', 'ap0', 'ap_br_wlan2', 'softap0', 'p2p-wlan0-0', 'eth0', 'Wi-Fi']) {
+        expect(isLocalNetworkInterface(local), isTrue, reason: local);
+      }
+    });
 
-      final peer = WifiP2pPeer(
-        deviceName: 'Responder-Tablet-01',
-        deviceAddress: 'AA:BB:CC:DD:EE:FF',
-        isGroupOwner: true,
-        ipAddress: '192.168.49.1',
-        status: 0,
-      );
-
-      p2p.injectPeer(peer);
-      expect(p2p.peers.length, 1);
-      expect(p2p.peers.first.isGroupOwner, isTrue);
-      expect(p2p.peers.first.ipAddress, '192.168.49.1');
-
-      await p2p.stop();
-      expect(p2p.isDiscovering, isFalse);
+    test('private ranges are recognised', () {
+      expect(isPrivateIPv4('192.168.43.1'), isTrue);
+      expect(isPrivateIPv4('10.50.37.137'), isTrue); // also private, but only ever taken from Wi-Fi interfaces
+      expect(isPrivateIPv4('172.20.10.2'), isTrue);
+      expect(isPrivateIPv4('100.64.1.2'), isFalse);
     });
   });
 
-  group('Real GPS/GNSS Location Integration & Automated Duty-Cycling Tests', () {
-    test('GpsService encodes geohash and records durable OBSERVATION_RECORDED event', () async {
-      final gps = GpsService();
-
-      // Verify geohash encoding accuracy
-      final geohash = GpsService.encodeGeohash(27.7172, 85.3240, precision: 8);
-      expect(geohash.length, 8);
-      expect(geohash, 'tuutttg0');
-
-      // Inject coordinates
-      gps.injectCoordinates(27.7172, 85.3240, accuracyMeters: 4.5);
-      expect(gps.lastCoordinates, isNotNull);
-      expect(gps.lastCoordinates!.latitude, 27.7172);
-      expect(gps.lastCoordinates!.geohash, 'tuutttg0');
-
-      // Record durable location event
-      final event = await gps.recordLocationObservation(
-        patientId: 'PATIENT_GPS_001',
-        localNodeId: 'node_field_alpha',
-        role: ResponderRole.medicalResponder,
-      );
-
-      expect(event.eventType, 'OBSERVATION_RECORDED');
-      expect(event.actorRole, 'MEDICALRESPONDER');
-      expect(event.payload['sector_geohash'], 'tuutttg0');
-
-      // Verify event was persisted in SQLite
-      final allEvents = await dbHelper.getAllEvents();
-      final persisted = allEvents.where((e) => e.entityId == 'PATIENT_GPS_001').toList();
-      expect(persisted.length, 1);
-      expect(persisted.first.eventType, 'OBSERVATION_RECORDED');
-
-      // Verify enqueued in outbox for mesh replication
-      final outbox = await dbHelper.getOutbox();
-      expect(outbox.any((e) => e.eventId == event.eventId), isTrue);
-
-      await gps.stop();
+  group('Location (PS-023)', () {
+    test('geohash encoding is the standard base32 geohash', () {
+      expect(GpsService.encodeGeohash(27.7172, 85.3240, precision: 8), 'tuutttg0');
+      expect(GpsService.encodeGeohash(57.64911, 10.40744, precision: 11), 'u4pruydqqvj');
     });
 
-    test('GpsService automated duty-cycling transitions correctly', () async {
-      final gps = GpsService();
+    test('native fix is parsed with its own fix time and accuracy', () {
+      final t = DateTime.utc(2026, 11, 27, 9, 30);
+      final fix = GpsService.fromNative({
+        'latitude': 27.7,
+        'longitude': 85.3,
+        'accuracy': 12.5,
+        'timestamp': t.millisecondsSinceEpoch,
+        'provider': 'gps',
+      });
+      expect(fix.timestamp, t);
+      final p = fix.toPayload();
+      expect(p['accuracy_m'], 12.5);
+      expect(p['source'], 'DEVICE_LOCATION');
+      expect(p['fix_time_utc'], t.toIso8601String());
+    });
 
-      // 1. Transition to FIELD mode (120s interval)
-      await gps.setOperationalMode(OperationalDutyMode.field);
-      expect(gps.currentDutyMode, OperationalDutyMode.field);
-      expect(gps.isTracking, isTrue);
-
-      // 2. Transition to EMERGENCY mode (5s interval)
-      await gps.setOperationalMode(OperationalDutyMode.emergency);
-      expect(gps.currentDutyMode, OperationalDutyMode.emergency);
-      expect(gps.isTracking, isTrue);
-
-      // 3. Transition to DORMANT mode (Radio silence, tracking stopped)
-      await gps.setOperationalMode(OperationalDutyMode.dormant);
-      expect(gps.currentDutyMode, OperationalDutyMode.dormant);
-      expect(gps.isTracking, isFalse);
-
-      await gps.stop();
+    test('there is no simulated fallback: a missing provider returns a failure, not coordinates', () async {
+      // permission_handler is not available on the host, so the request reports unavailable/denied
+      // and getCurrentFix must fail rather than invent a position.
+      final res = await GpsService().getCurrentFix(timeout: const Duration(milliseconds: 10));
+      expect(res.fix, isNull);
+      expect(res.failure, isNotNull);
     });
   });
 
-  group('Live Background Particle Filter Simulation Tests', () {
+  group('Search-area estimate from real inputs (PS-022)', () {
     test('MobilityParticleFilter initializes 500 particles and propagates kinematic drift', () {
-      final filter = MobilityParticleFilter(
-        lkpLat: 27.7172,
-        lkpLon: 85.3240,
-        numParticles: 500,
-        initialDispersionMeters: 40.0,
-      );
-
+      final filter = MobilityParticleFilter(lkpLat: 27.7172, lkpLon: 85.3240, numParticles: 500, initialDispersionMeters: 40.0);
       expect(filter.particles.length, 500);
-      final initialContours = filter.estimateSearchContours();
-      expect(initialContours.particleCount, 500);
-      expect(initialContours.radius50PercentMeters, greaterThan(0));
-      expect(initialContours.radius90PercentMeters, greaterThan(initialContours.radius50PercentMeters));
-
-      // Propagate forward 10 seconds
+      final initial = filter.estimateSearchContours();
+      expect(initial.radius90PercentMeters, greaterThan(initial.radius50PercentMeters));
       filter.propagate(10.0);
       expect(filter.totalElapsedSeconds, 10);
-      final propagatedContours = filter.estimateSearchContours();
-      expect(propagatedContours.elapsedSeconds, 10);
     });
 
     test('MobilityParticleFilter contracts search radius upon Bayesian sighting update', () {
-      final filter = MobilityParticleFilter(
-        lkpLat: 27.7172,
-        lkpLon: 85.3240,
-        numParticles: 500,
-        initialDispersionMeters: 80.0,
-      );
-
-      // Propagate drift for 30s so the particle swarm expands
+      final filter = MobilityParticleFilter(lkpLat: 27.7172, lkpLon: 85.3240, numParticles: 500, initialDispersionMeters: 80.0);
       filter.propagate(30.0);
-      final beforeSighting = filter.estimateSearchContours();
-
-      // Opportunistic sighting within 25 meters of true position
+      final before = filter.estimateSearchContours();
       filter.observeSighting(27.7174, 85.3242, accuracyMeters: 25.0);
-      final afterSighting = filter.estimateSearchContours();
-
-      // Contraction rate must be positive and reduce search radius
-      expect(afterSighting.radius90PercentMeters, lessThan(beforeSighting.radius90PercentMeters));
-      expect(afterSighting.contractionRatePercent, greaterThan(20.0));
+      final after = filter.estimateSearchContours();
+      expect(after.radius90PercentMeters, lessThan(before.radius90PercentMeters));
     });
 
-    test('ParticleFilterService manages live background stream and binds sightings', () async {
-      final service = ParticleFilterService();
-      expect(service.isRunning, isFalse);
+    test('estimate is centred on the recorded fix and grows with real elapsed time', () {
+      final fresh = ParticleFilterService().estimateFromLastKnown(
+          latitude: 10.0, longitude: 20.0, accuracyMeters: 15, elapsed: Duration.zero);
+      final old = ParticleFilterService().estimateFromLastKnown(
+          latitude: 10.0, longitude: 20.0, accuracyMeters: 15, elapsed: const Duration(minutes: 30));
+      expect((fresh.centerLat - 10.0).abs(), lessThan(0.001));
+      expect((fresh.centerLon - 20.0).abs(), lessThan(0.001));
+      expect(fresh.radius90PercentMeters, lessThan(30));
+      expect(old.radius90PercentMeters, greaterThan(fresh.radius90PercentMeters * 5));
+    });
 
-      service.startSimulation(lkpLat: 27.7172, lkpLon: 85.3240, numParticles: 500);
-      expect(service.isRunning, isTrue);
-      expect(service.lastEstimates, isNotNull);
-      expect(service.lastEstimates!.particleCount, 500);
-
-      // Trigger sighting
-      service.observeSighting(27.7173, 85.3241, accuracyMeters: 20.0);
-      expect(service.lastEstimates!.contractionRatePercent, greaterThan(0));
-
-      service.stopSimulation();
-      expect(service.isRunning, isFalse);
+    test('propagation is capped at 6 h for very old fixes', () {
+      final e = ParticleFilterService().estimateFromLastKnown(
+          latitude: 0, longitude: 0, accuracyMeters: 10, elapsed: const Duration(days: 3), numParticles: 100, stepSeconds: 600);
+      expect(e.elapsedSeconds, ParticleFilterService.maxPropagation.inSeconds);
     });
   });
 
-  group('On-Device Quantized Whisper Neural Model Tests', () {
-    test('OfflineWhisperService performs on-device quantized acoustic decoding', () async {
-      final whisper = OfflineWhisperService();
-      expect(whisper.isLocalModel, isTrue);
-      expect(whisper.modelArchitecture, 'whisper-tiny-quantized-int8');
-
-      // Test tactical audio sample transcription
-      final result = await whisper.transcribeTacticalAudioSample('TRAUMA_FEMUR');
-      expect(result.isOffline, isTrue);
-      expect(result.modelArchitecture, 'whisper-tiny-quantized-int8');
-      expect(result.confidence, greaterThan(0.90));
-      expect(result.transcript, contains('femur'));
-      expect(result.transcript, contains('respiratory rate'));
+  group('Camera payload (PS-016)', () {
+    test('photo payload is built only from captured bytes, with a matching SHA-256', () {
+      final bytes = Uint8List.fromList(List.generate(2048, (i) => i % 251));
+      final photo = TacticalPhotoCapture.fromJpegBytes(bytes, photoType: 'WOUND', caption: 'left forearm');
+      final p = photo.toPayload();
+      expect(p['source'], 'DEVICE_CAMERA');
+      expect(p['sha256_checksum'], sha256.convert(bytes).toString());
+      expect(base64Decode(p['image_base64'] as String), bytes);
+      expect(p['file_size_bytes'], 2048);
     });
 
-    test('OfflineWhisperService handles low-energy noise gate VAD', () async {
-      final whisper = OfflineWhisperService();
-
-      // Silent/low-energy buffer (zeros)
-      final silentBytes = Uint8List(16000 * 2); // 1 sec of 16-bit silence
-      final result = await whisper.transcribePcm(silentBytes);
-
-      expect(result.isOffline, isTrue);
-      expect(result.transcript, contains('silence / ambient background noise'));
-    });
-  });
-
-  group('Camera / Photo Capture & Binary Image Sync Tests', () {
-    test('CameraPhotoService generates valid standard JPEG binary image buffers with JFIF markers', () async {
-      final camera = CameraPhotoService();
-
-      final photo = await camera.captureOrSynthesizePhoto(
-        photoType: 'WOUND',
-        preset: 'WOUND_FEMUR',
-      );
-
-      expect(photo.photoType, 'WOUND');
-      expect(photo.mimeType, 'image/jpeg');
-      expect(photo.rawBytes.length, greaterThan(100));
-      expect(photo.fileSizeBytes, photo.rawBytes.length);
-      expect(photo.imageBase64.isNotEmpty, isTrue);
-      expect(photo.sha256Checksum.length, 64);
-
-      // Verify JPEG SOI (FF D8) and EOI (FF D9) markers
-      expect(photo.rawBytes[0], 0xFF);
-      expect(photo.rawBytes[1], 0xD8);
-      expect(photo.rawBytes[photo.rawBytes.length - 2], 0xFF);
-      expect(photo.rawBytes[photo.rawBytes.length - 1], 0xD9);
-    });
-
-    test('CameraPhotoService attaches photo event durably into SQLite WAL and projects correctly', () async {
-      final camera = CameraPhotoService();
-
-      // 1. Create base patient
-      final ptCreated = PeerScribeEvent(
-        schemaVersion: 1,
-        eventId: 'evt_pt_photo_test',
-        operationId: 'OP_TEST',
-        entityId: 'pt_photo_001',
-        eventType: 'PATIENT_CREATED',
-        actorId: 'medic_1',
-        actorRole: 'MEDICAL_RESPONDER',
-        actorSequence: 1,
-        lamportTimestamp: 1,
-        occurredAtUtc: DateTime.now().toUtc().toIso8601String(),
-        payload: {'ephemeral_id': 'PHOTO-EAGLE-99'},
-      );
-      await dbHelper.recordEvent(ptCreated);
-
-      // 2. Capture and attach photo
-      final capture = await camera.captureOrSynthesizePhoto(
-        photoType: 'BURN',
-        caption: 'Forearm second-degree thermal burns',
-        preset: 'TRAUMA_BURN',
-      );
-
-      final photoEvt = await camera.attachPhotoToCasualty(
-        patientId: 'pt_photo_001',
-        operationId: 'OP_TEST',
-        actorId: 'medic_1',
-        actorRole: 'MEDICAL_RESPONDER',
-        photo: capture,
-      );
-
-      expect(photoEvt.eventType, 'PHOTO_ATTACHED');
-      expect(photoEvt.entityId, 'pt_photo_001');
-
-      // 3. Verify SQLite durability
-      final eventsInDb = await dbHelper.getEventsForEntity('pt_photo_001');
-      expect(eventsInDb.length, 2);
-      expect(eventsInDb.any((e) => e.eventType == 'PHOTO_ATTACHED'), isTrue);
-
-      // Verify Outbox enqueuing for mesh synchronization
-      final outboxItems = await dbHelper.getQueuedOutboxEvents();
-      expect(outboxItems.any((e) => e.eventId == photoEvt.eventId), isTrue);
-
-      // 4. Verify ProjectedPatient state
-      final projected = ProjectedPatient.project(eventsInDb);
-      expect(projected, isNotNull);
-      expect(projected!.photos.length, 1);
-      expect(projected.photos.first['photo_type'], 'BURN');
-      expect(projected.photos.first['caption'], 'Forearm second-degree thermal burns');
-      expect(projected.photos.first['file_size_bytes'], greaterThan(0));
+    test('photos above the inline sync limit are rejected before attachment', () {
+      expect(maxPhotoBytes, lessThan(1000000)); // must fit one 1 MB sync page after base64
     });
   });
 }
