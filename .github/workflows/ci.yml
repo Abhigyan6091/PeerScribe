@@ -201,7 +201,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts-android
-          VER=$(grep -E '^version:' apps/android-flutter/pubspec.yaml | sed -E 's/version: *([0-9.]+).*//')
+          VER=$(grep -E '^version:' apps/android-flutter/pubspec.yaml | sed -E 's/version: *([0-9.]+).*/\1/')
           RELEASE_APK="apps/android-flutter/build/app/outputs/flutter-apk/app-release.apk"
           DEBUG_APK="apps/android-flutter/build/app/outputs/flutter-apk/app-debug.apk"
 
