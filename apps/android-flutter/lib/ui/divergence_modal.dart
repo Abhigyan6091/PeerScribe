@@ -93,7 +93,7 @@ class _DivergenceResolutionDialogState extends State<DivergenceResolutionDialog>
                 leading: CircleAvatar(radius: 7, backgroundColor: TacticalTheme.getTriageColor('${a['category']}')),
                 title: Text('${a['category']} by ${shortNodeId(a['actor_id']?.toString())}',
                     style: const TextStyle(color: Colors.white)),
-                subtitle: Text('${a['rationale'] ?? ''}\n${formatUtcDateTime(a['occurred_at_utc']?.toString())}',
+                subtitle: Text('${a['rationale'] ?? ''}\n${formatLocalDateTime(a['occurred_at_utc']?.toString())}',
                     style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 11)),
               ),
             ),

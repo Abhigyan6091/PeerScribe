@@ -46,6 +46,8 @@ class BleLinkBridge(
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private const val MAX_ATT_VALUE = 512
         private const val CLIENT_IDLE_MS = 90_000L
+        private const val MAX_CONNECT_ATTEMPTS = 3
+        private const val RETRY_DELAY_MS = 700L
     }
 
     /** Replies to a Flutter result at most once (native callbacks can race with timeouts). */
@@ -196,8 +198,10 @@ class BleLinkBridge(
 
     // ------------------------------------------------------------------ client side
 
-    private inner class Client(val address: String) {
+    private inner class Client(val address: String, val device: BluetoothDevice) {
         var gatt: BluetoothGatt? = null
+        /** Connection attempts so far; Android often fails the first one (status 133). */
+        var attempts = 0
         var att = 20
         var ready = false
         var connect: Once? = null
@@ -218,7 +222,14 @@ class BleLinkBridge(
                         if (!g.requestMtu(517)) g.discoverServices()
                     } catch (_: SecurityException) { close("permission") }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                    close("disconnected ($status)")
+                    if (!ready && connect != null && attempts < MAX_CONNECT_ATTEMPTS) {
+                        // Not connected yet: free this GATT client and try again shortly.
+                        try { g.close() } catch (_: Exception) {}
+                        if (gatt === g) gatt = null
+                        main.postDelayed({ if (clients[address] === this@Client && !ready) startGatt(this@Client) }, RETRY_DELAY_MS)
+                    } else {
+                        close("disconnected ($status)")
+                    }
                 }
             }
 
@@ -357,21 +368,26 @@ class BleLinkBridge(
         val device = try { adapter.getRemoteDevice(address) } catch (e: Exception) {
             result.err("BAD_ADDRESS", e.javaClass.simpleName); return
         }
-        val c = Client(address)
+        val c = Client(address, device)
         c.connect = result
         clients[address] = c
+        startGatt(c)
+        // Give up if the link is not ready in 15 s (covers the retries too).
+        main.postDelayed({ if (clients[address] === c && !c.ready) c.close("connect timeout") }, 15_000)
+    }
+
+    private fun startGatt(c: Client) {
+        c.attempts++
         try {
             c.gatt = if (Build.VERSION.SDK_INT >= 23) {
-                device.connectGatt(context, false, c.callback, BluetoothDevice.TRANSPORT_LE)
+                c.device.connectGatt(context, false, c.callback, BluetoothDevice.TRANSPORT_LE)
             } else {
-                device.connectGatt(context, false, c.callback)
+                c.device.connectGatt(context, false, c.callback)
             }
             if (c.gatt == null) c.close("connectGatt returned null")
         } catch (se: SecurityException) {
             c.close("Bluetooth permission not granted")
         }
-        // Give up if the link is not ready in 15 s.
-        main.postDelayed({ if (clients[address] === c && !c.ready) c.close("connect timeout") }, 15_000)
     }
 
     private fun clientSend(address: String, frames: List<ByteArray>, result: Once) {

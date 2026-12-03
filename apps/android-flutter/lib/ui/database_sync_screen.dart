@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/gateway/internet_gateway.dart';
 import '../core/settings/app_settings.dart';
 import '../core/storage/database_helper.dart';
 import '../core/sync/lan_sync_service.dart';
 import '../core/sync/network_controller.dart';
 import 'theme.dart';
 import 'widgets/format.dart';
+import 'widgets/internet_sync_section.dart';
 
 /// Database sync status: what is stored on this phone, what is still waiting to be sent,
 /// when each device last synced, and a button to sync with every nearby phone now.
@@ -33,6 +35,7 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
     super.initState();
     _subs.add(_net.syncResults.listen((_) => _load()));
     _subs.add(LanSyncService().peersChanged.listen((_) => _load()));
+    _subs.add(InternetGateway().statusStream.listen((_) => _load()));
     _tick = Timer.periodic(const Duration(seconds: 5), (_) => _load());
     _load();
   }
@@ -65,12 +68,16 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
   Future<void> _syncAll() async {
     setState(() => _syncingAll = true);
     final ids = <String>{
-      ..._peers.where((p) => (p['revoked'] as int? ?? 0) == 0).map((p) => p['node_id'] as String),
+      ..._peers
+          .where((p) => (p['revoked'] as int? ?? 0) == 0)
+          .map((p) => p['node_id'] as String)
+          .where(_net.isNearby), // devices that are away cannot answer; they sync when back
     };
     for (final id in ids) {
       await _net.syncNow(id);
     }
     await _net.tick(); // also picks up nearby phones not yet known
+    await InternetGateway().syncNow(); // and the internet, if this phone is online
     if (!mounted) return;
     setState(() => _syncingAll = false);
     await _load();
@@ -108,9 +115,20 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
                 Text(
                   dormant
                       ? 'DORMANT: syncing is off.'
-                      : 'Auto sync runs every ${NetworkController.tickInterval.inSeconds} s with all nearby PeerScribe phones.',
+                      : 'Auto sync runs every ${NetworkController.tickInterval.inSeconds} s with all nearby PeerScribe phones, '
+                          'and at once when a record is added or a phone comes into range.',
                   style: const TextStyle(color: TacticalTheme.textMuted, fontSize: 12),
                 ),
+                const SizedBox(height: 6),
+                Row(children: [
+                  Icon(InternetGateway().status.online ? Icons.cloud_done : Icons.cloud_off,
+                      size: 16, color: InternetGateway().status.online ? TacticalTheme.triageGreen : TacticalTheme.textMuted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('Internet: ${gatewaySummary(InternetGateway().status)}',
+                        key: const Key('db_internet'), style: const TextStyle(fontSize: 12)),
+                  ),
+                ]),
                 const SizedBox(height: 10),
                 ElevatedButton.icon(
                   key: const Key('sync_all_now'),
@@ -131,23 +149,29 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
               padding: EdgeInsets.all(12),
               child: Text('No other phone has synced with this one yet.', style: TextStyle(color: TacticalTheme.textMuted)),
             ),
-          ..._peers.map((p) {
+          ...(List<Map<String, dynamic>>.of(_peers)
+                ..sort((a, b) => (_net.isNearby(b['node_id'] as String) ? 1 : 0)
+                    .compareTo(_net.isNearby(a['node_id'] as String) ? 1 : 0)))
+              .map((p) {
             final id = p['node_id'] as String;
             final blocked = (p['revoked'] as int? ?? 0) != 0;
-            final last = p['last_sync_utc'] as String?;
+            final last = DateTime.tryParse(p['last_sync_utc']?.toString() ?? '');
             final medium = p['medium']?.toString() ?? '';
+            final nearby = _net.isNearby(id);
+            final failures = p['retry_count'] as int? ?? 0;
+            final lastSync = last == null ? 'Never synced' : 'Last sync ${formatAge(DateTime.now().toUtc().difference(last.toUtc()))}';
             return ListTile(
+              key: Key('db_device_$id'),
               contentPadding: EdgeInsets.zero,
-              leading: Icon(medium == 'BLE' ? Icons.bluetooth : Icons.wifi,
-                  color: blocked ? TacticalTheme.triageRed : TacticalTheme.primary),
+              leading: Icon(nearby ? (medium == 'BLE' ? Icons.bluetooth : Icons.wifi) : Icons.phonelink_off,
+                  color: blocked ? TacticalTheme.triageRed : (nearby ? TacticalTheme.primary : TacticalTheme.textMuted)),
               title: Text(shortNodeId(id)),
               subtitle: Text(
                 blocked
                     ? 'Blocked'
-                    : last == null
-                        ? 'Never synced'
-                        : 'Last sync ${formatAge(DateTime.now().toUtc().difference(DateTime.parse(last).toUtc()))}'
-                            '${(p['retry_count'] as int? ?? 0) > 0 ? ' • ${p['retry_count']} failed attempts' : ''}',
+                    : nearby
+                        ? 'Nearby • $lastSync${failures > 0 ? ' • retrying' : ''}'
+                        : 'Not nearby • $lastSync',
                 style: const TextStyle(fontSize: 12),
               ),
               trailing: _net.isSyncing(id) ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : null,
@@ -170,8 +194,7 @@ class _DatabaseSyncScreenState extends State<DatabaseSyncScreen> {
                   style: const TextStyle(fontSize: 12),
                 ),
                 subtitle: Text(
-                  '${e.time.hour.toString().padLeft(2, '0')}:${e.time.minute.toString().padLeft(2, '0')}:${e.time.second.toString().padLeft(2, '0')}'
-                  '${e.success ? '' : ' • ${e.message ?? ''}'}',
+                  '${formatClock(e.time)}${e.success ? '' : ' • ${e.message ?? ''}'}',
                   style: const TextStyle(fontSize: 11),
                 ),
               )),

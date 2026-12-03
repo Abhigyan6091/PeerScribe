@@ -1,5 +1,62 @@
 # Changelog
 
+## 1.3.1 — 2026-12-03
+
+### Changed (requested)
+- **Open responder network: no team codes.** The internet gateway now shares every record with **every PeerScribe medical responder and coordinator** online. The team key, team code and "Join team" are removed.
+  - Records are encrypted with one key built into the app.
+  - **Privacy trade-off:** this hides records from people browsing the relays, but anyone with the PeerScribe app can read them. This is stated in Settings → Internet sync.
+  - Signatures still prevent forged or altered records.
+- **Internet sync triggers:**
+  1. **New entry:** every new record (created here, or received from a nearby phone) is uploaded within about 1 s. Phones that are online receive it live.
+  2. **Every 2 minutes:** a full internet sync uploads anything pending and fetches anything missed.
+  3. **Internet coming back:** relays that are down are retried every 30 s. On reconnect, pending records upload and missed records download.
+  4. **App opened:** when the app comes back to the screen, it syncs with nearby phones and the internet at once.
+  5. **Manual:** "Sync all now" (Database Sync) and "Sync with internet now" (Settings).
+- **LAN sync:** phones no longer exchange team keys. Phones on 1.3.0 still sync with 1.3.1, but internet uploads made by a 1.3.0 phone under its old team key cannot be read by 1.3.1.
+
+### Fixed
+- **Late relay messages:** a relay message arriving just after internet sync stopped (DORMANT, setting off) no longer raises an error.
+
+## 1.3.0 — 2026-12-03
+
+### Added (requested)
+- **Internet gateway.** Any phone with internet (mobile data or Wi-Fi) automatically uploads the team's records and downloads every record the team uploaded, then passes them on to nearby phones.
+  - A casualty created on a phone with no internet reaches the whole medical team once any phone that holds it gets online.
+  - It uses Nostr relays (`relay.damus.io`, `nos.lol`, `relay.primal.net`), so there is no server to run and no account.
+  - Records are compressed and encrypted with AES-256-GCM using a team key. Relays see only ciphertext, a random per-device key and a non-reversible team tag.
+  - Each record keeps its Ed25519 signature and is verified again on download.
+  - **Team key:** each phone creates one, and phones that meet share theirs automatically and agree on one (no codes). A member far away can join with **Settings → Internet sync → Copy team code / Join team**.
+  - **Text before photos.** Photos upload last, in parts. Photos above ~1.5 MB stay phone-to-phone only.
+  - It can be switched off in Settings, and is off in DORMANT mode.
+- **Immediate sync.** A new record (created here, or received and to be passed on) is sent to nearby phones within about 2 s. A phone that comes into range is synced at once.
+  - The periodic auto sync now runs every **15 s** (was 30 s).
+
+### Fixed
+- **Multi-hop delivery was unreliable.** A phone forgot a record as soon as any one neighbour acknowledged it. If the record was offered back to the phone it came from, it stopped there and never reached the next phones (E → D → C → B → A). It also reached only one neighbour, not all of them.
+  - Phones now swap a short summary of what they hold ("have", a few bytes per author phone), then send exactly what the other side lacks.
+  - Every record reaches every phone, is never sent back to a phone that has it, and is never sent twice to the same phone.
+  - Older phones (1.2.x) and the desktop keep working with the previous exchange.
+- **Errors after shutdown.** Device sightings and scheduled syncs no longer raise errors when networking stops or the database closes (DORMANT, emergency wipe).
+
+### Database
+- **Schema v4:** new tables `gateway_sent` and `kv`. See `docs/MIGRATIONS.md`.
+
+## 1.2.3 — 2026-12-02 (after the second two-phone field test)
+
+### Fixed
+- **Auto sync kept failing** with `CONNECT_FAILED, connect timeout` and "device not reachable". The field log showed 140+ failed attempts to devices last synced 4 days ago.
+  - Only devices heard in the last 90 s are dialled, and only with the Bluetooth address from their latest beacon. Android rotates these addresses, so stored ones point at nobody. Each such attempt also used to block the radio for 15 s, delaying the phone that was really nearby.
+  - Over Bluetooth only one phone of a pair dials (the smaller node id). The other dials only if the pair has not synced for 75 s. Both phones dialling at once made Android time both connections out.
+  - One Bluetooth connection at a time.
+  - Android's first-attempt GATT failure (status 133) is retried automatically, up to 3 attempts within the 15 s limit.
+  - A Bluetooth request with no reply drops the half-open link so the next try starts clean.
+- **Failed-attempt counters** are cleared when a device comes back into range or syncs from its side. Devices that are away show "Not nearby" instead of a growing error count. **Sync all now** only tries nearby devices.
+
+### Changed (requested)
+- **All times are shown in the phone's local time** (for example IST in Chhattisgarh), 12-hour with AM/PM, instead of UTC.
+  - Records are still stored and synced in UTC, so every phone agrees on order.
+
 ## 1.2.1 — 2026-11-28 (after the first two-phone field test)
 
 ### Fixed

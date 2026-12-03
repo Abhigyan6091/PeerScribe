@@ -359,24 +359,24 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
           const SizedBox(height: 12),
           _section('TRIAGE HISTORY', p.triageHistory.reversed.map((t) => _line(
                 '${t['category']}${t['event_type'] == 'DIVERGENCE_RESOLVED' ? ' (resolution)' : ''} • ${t['protocol'] ?? ''}',
-                '${t['rationale'] ?? ''}\n${formatUtcDateTime(t['occurred_at_utc']?.toString())} • ${shortNodeId(t['actor_id']?.toString())}',
+                '${t['rationale'] ?? ''}\n${formatLocalDateTime(t['occurred_at_utc']?.toString())} • ${shortNodeId(t['actor_id']?.toString())}',
                 color: TacticalTheme.getTriageColor('${t['category']}'),
               ))),
-          _section('VITAL SIGNS', p.vitals.reversed.map((v) => _line(_vitalsSummary(v), formatUtcDateTime(v['timestamp']?.toString())))),
+          _section('VITAL SIGNS', p.vitals.reversed.map((v) => _line(_vitalsSummary(v), formatLocalDateTime(v['timestamp']?.toString())))),
           _section('ALLERGIES', p.knownAllergies.map((a) => _line(a, '', color: TacticalTheme.triageRed))),
           _section('OBSERVATIONS', p.notes.reversed.map((n) => _line(
                 n['text']?.toString() ?? '',
-                '${_sourceLabel(n['source']?.toString())} • ${formatUtcDateTime(n['timestamp']?.toString())}',
+                '${_sourceLabel(n['source']?.toString())} • ${formatLocalDateTime(n['timestamp']?.toString())}',
               ))),
-          _section('INJURIES', p.injuries.map((i) => _line('${i['body_region'] ?? ''}: ${i['description'] ?? ''}', formatUtcDateTime(i['timestamp']?.toString())))),
+          _section('INJURIES', p.injuries.map((i) => _line('${i['body_region'] ?? ''}: ${i['description'] ?? ''}', formatLocalDateTime(i['timestamp']?.toString())))),
           _section('MEDICATIONS', p.medications.reversed.map((m) => _line(
                 '${m['drug_name']} ${m['dosage'] ?? ''} ${m['route'] ?? ''}',
-                '${m['allergy_override'] != null ? 'ALLERGY OVERRIDE • ' : ''}${formatUtcDateTime(m['timestamp']?.toString())}',
+                '${m['allergy_override'] != null ? 'ALLERGY OVERRIDE • ' : ''}${formatLocalDateTime(m['timestamp']?.toString())}',
                 color: m['allergy_override'] != null ? TacticalTheme.triageRed : null,
               ))),
           _section('LOCATIONS', p.locations.reversed.map((l) => _line(
                 '${l['geohash'] ?? ''}  (${(l['latitude'] as num?)?.toStringAsFixed(5)}, ${(l['longitude'] as num?)?.toStringAsFixed(5)})',
-                '± ${(l['accuracy_m'] as num?)?.round() ?? '?'} m • fix ${formatUtcDateTime(l['fix_time_utc']?.toString())}',
+                '± ${(l['accuracy_m'] as num?)?.round() ?? '?'} m • fix ${formatLocalDateTime(l['fix_time_utc']?.toString())}',
               ))),
           _photosSection(p),
           _section('AUDIT TRAIL', _timeline.map((e) => _line(
@@ -449,11 +449,11 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
               Text(d['description'].toString(), style: const TextStyle(color: TacticalTheme.textSecondary, fontSize: 13)),
             const SizedBox(height: 8),
             Wrap(spacing: 14, runSpacing: 4, children: [
-              _fact(Icons.schedule, 'Created ${formatUtcDateTime(p.createdAtUtc)}'),
+              _fact(Icons.schedule, 'Created ${formatLocalDateTime(p.createdAtUtc)}'),
               _fact(p.createdBy == me ? Icons.phone_android : Icons.call_received,
                   p.createdBy == me ? 'Created on this phone' : 'Received from ${shortNodeId(p.createdBy)}'),
               if (p.knownAllergies.isNotEmpty) _fact(Icons.warning_amber, 'Allergies: ${p.knownAllergies.join(', ')}', color: TacticalTheme.triageRed),
-              if (p.vitals.isNotEmpty) _fact(Icons.monitor_heart, 'Last vitals ${formatUtcTime(p.vitals.last['timestamp']?.toString())} UTC'),
+              if (p.vitals.isNotEmpty) _fact(Icons.monitor_heart, 'Last vitals ${formatLocalTime(p.vitals.last['timestamp']?.toString())}'),
             ]),
           ]),
         ),
@@ -547,7 +547,7 @@ class _CasualtyDossierScreenState extends State<CasualtyDossierScreen> {
               Expanded(
                 child: _line(ph['caption']?.toString() ?? '',
                     '${ph['source'] == 'DEVICE_CAMERA' ? 'device camera' : 'source unknown'} • '
-                    '${((ph['file_size_bytes'] as num? ?? 0) / 1024).toStringAsFixed(0)} KB • ${formatUtcDateTime(ph['timestamp']?.toString())}'),
+                    '${((ph['file_size_bytes'] as num? ?? 0) / 1024).toStringAsFixed(0)} KB • ${formatLocalDateTime(ph['timestamp']?.toString())}'),
               ),
             ]),
           );

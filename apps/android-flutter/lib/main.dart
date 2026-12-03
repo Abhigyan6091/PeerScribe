@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'core/gateway/internet_gateway.dart';
 import 'core/identity/node_identity.dart';
 import 'core/settings/app_settings.dart';
 import 'core/storage/database_helper.dart';
@@ -59,8 +60,31 @@ class _Bootstrap extends StatefulWidget {
   State<_Bootstrap> createState() => _BootstrapState();
 }
 
-class _BootstrapState extends State<_Bootstrap> {
+class _BootstrapState extends State<_Bootstrap> with WidgetsBindingObserver {
   late Future<void> _future = widget.init();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Trigger: the app is opened / brought back to the screen -> sync with nearby phones and the
+  /// internet straight away.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    _future.then((_) {
+      NetworkController().tick();
+      InternetGateway().syncNow();
+    }).catchError((_) {});
+  }
 
   @override
   Widget build(BuildContext context) {
